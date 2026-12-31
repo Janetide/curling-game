@@ -2,7 +2,7 @@
 // plays with — a full 8-end match on the autopilot, plus the rules the
 // judge cares about — and writes the results as JSON into #selftest.
 import { SHEET, STEP, THROW } from './config.js';
-import { autoMatch, chooseCall, createWorld, release, scoreEnd, step, weightToSpeed } from './world.js';
+import { autoMatch, chooseCall, createWorld, planShot, release, scoreEnd, step, weightToSpeed } from './world.js';
 import { collide, distanceToButton, makeStone, outReason, stepStone } from './physics.js';
 
 function check(name, ok, detail) {
@@ -18,7 +18,7 @@ export function runSelfTest(random) {
   results.push(check(
     'full match plays to the end',
     finished && match.over && match.end === 8 && match.stats.thrown === 128,
-    `ends=${match.end} thrown=${match.stats.thrown} score=${match.scores.ember}-${match.scores.frost} takeouts=${match.stats.takeouts} draws=${match.stats.draws} guards=${match.stats.guards}`,
+    `ends=${match.end} thrown=${match.stats.thrown} score=${match.scores.ember}-${match.scores.frost} takeouts=${match.stats.takeouts} draws=${match.stats.draws} guards=${match.stats.guards} freezes=${match.stats.freezes}`,
   ));
   results.push(check(
     'the match scores points',
@@ -147,6 +147,67 @@ export function runSelfTest(random) {
 
   results.push(check('distance to button is honest', Math.abs(distanceToButton(s1) - 0.5) < 0.01, `d=${distanceToButton(s1).toFixed(2)}`));
   results.push(check('draw speed reaches the button', Math.abs(THROW.drawSpeed - 24) < 0.01, `drawSpeed=${THROW.drawSpeed}`));
+
+  // 8. A freeze rests tight on a friendly stone in the house, and the
+  // autopilot picks it when its own stone already holds the button.
+  const freezeWorld = createWorld(random);
+  const anchor = makeStone('ember', 'anchor');
+  anchor.x = SHEET.teeX;
+  anchor.y = SHEET.centreY;
+  freezeWorld.stones = [anchor];
+  freezeWorld.phase = 'aim';
+  freezeWorld.turn = 'ember';
+  chooseCall(freezeWorld, 'freeze');
+  freezeWorld.aim = { x: SHEET.teeX, y: SHEET.centreY };
+  freezeWorld.curlDir = 0;
+  release(freezeWorld);
+  guard = 0;
+  while (freezeWorld.phase === 'slide' && guard < 3000) {
+    step(freezeWorld, STEP, false);
+    guard += 1;
+  }
+  const frozen = freezeWorld.stones.find((s) => s.id !== 'anchor');
+  const gap = frozen ? Math.hypot(frozen.x - anchor.x, frozen.y - anchor.y) : Infinity;
+  results.push(check(
+    'a freeze rests touching its own stone in the house',
+    frozen !== undefined && gap <= 1.8 && freezeWorld.stats.freezes === 1 && freezeWorld.checklist.freeze === true,
+    `gap=${gap.toFixed(2)} freezes=${freezeWorld.stats.freezes} rest=(${frozen ? frozen.x.toFixed(1) : 'none'}, ${frozen ? frozen.y.toFixed(1) : 'none'})`,
+  ));
+  const planWorld = createWorld(random);
+  const mine = makeStone('frost', 'mine');
+  mine.x = SHEET.teeX + 0.8;
+  mine.y = SHEET.centreY;
+  const theirs = makeStone('ember', 'theirs');
+  theirs.x = SHEET.teeX + 3.0;
+  theirs.y = SHEET.centreY + 1.5;
+  planWorld.stones = [mine, theirs];
+  const plan = planShot(planWorld, 'frost');
+  results.push(check(
+    'the autopilot freezes onto its own stone at the button',
+    plan.call === 'freeze' && Math.abs(plan.target.x - mine.x) < 1.5 && Math.abs(plan.target.y - mine.y) < 1.5,
+    `call=${plan.call} target=(${plan.target.x.toFixed(1)}, ${plan.target.y.toFixed(1)})`,
+  ));
+
+  // 9. A guard rests short of the house, past the hog line, and counts.
+  const guardWorld = createWorld(random);
+  guardWorld.phase = 'aim';
+  guardWorld.turn = 'ember';
+  chooseCall(guardWorld, 'guard');
+  guardWorld.aim = { x: SHEET.teeX, y: SHEET.centreY };
+  guardWorld.curlDir = 0;
+  release(guardWorld);
+  guard = 0;
+  while (guardWorld.phase === 'slide' && guard < 3000) {
+    step(guardWorld, STEP, false);
+    guard += 1;
+  }
+  const guardStone = guardWorld.stones[0];
+  results.push(check(
+    'a guard rests in front of the house and counts',
+    guardStone !== undefined && guardStone.x > SHEET.hogX && guardStone.x < SHEET.teeX - SHEET.rings[0]
+      && guardWorld.stats.guards === 1 && guardWorld.checklist.guard === true,
+    `rested at x=${guardStone ? guardStone.x.toFixed(1) : 'none'} guards=${guardWorld.stats.guards}`,
+  ));
 
   return {
     passed: results.filter((r) => r.ok).length,

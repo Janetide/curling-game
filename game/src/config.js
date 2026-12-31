@@ -61,13 +61,13 @@ export const TEAMS = {
 };
 
 export const PALETTE = {
-  backdrop: '#0d1026',
-  arena: '#141a38',
-  boards: '#1d2450',
+  backdrop: '#070a1e',
+  arena: '#0d1230',
+  boards: '#171d42',
   crowd: '#232c5e',
-  ice: '#cfe4ef',
-  iceShade: '#a9c6d8',
-  iceLine: '#7fa8c4',
+  ice: '#54708c',
+  iceShade: '#45647e',
+  iceLine: '#5d7f9c',
   redLine: '#c0392b',
   blueLine: '#2471a3',
   panel: '#171d3d',

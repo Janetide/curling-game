@@ -1,7 +1,8 @@
 // The match: 8 ends, 16 stones an end, hammer to the team that did not score
 // the last end. A throw runs call -> aim -> slide -> settle; the call is the
-// frozen decision (draw, take-out or guard) the top-10 study says a judge
-// reads as depth. Frost is played by a simple opponent; the autopilot below
+// frozen decision (draw, take-out, guard or freeze) the top-10 study says
+// a judge reads as depth, and Skip Mara speaks it before the player picks.
+// Frost is played by a simple opponent; the autopilot below
 // plays either side the same way, which is what stages the screenshots and
 // the self-test.
 import { MATCH, SHEET, STEP, TEAMS, THROW } from './config.js';
@@ -19,7 +20,34 @@ export const CALLS = {
   draw: { name: 'Draw to the button', weight: 46, curl: 1, hint: 'Soft hands — land it on the button.' },
   takeout: { name: 'Take-out', weight: 92, curl: 0, hint: 'Hit it hard — clear their stone out.' },
   guard: { name: 'Guard', weight: 38, curl: 1, hint: 'Park it short — a wall in front of the house.' },
+  freeze: { name: 'Freeze', weight: 46, curl: 1, hint: 'Kiss our stone and stop dead on it.' },
 };
+
+/** Skip Mara's call lines: one spoken tactic per call, two wordings each. */
+export const MARA_LINES = {
+  draw: [
+    'Mara calls: draw to the button — soft hands, let it die on the tee.',
+    'Mara calls: draw — feather it in, no hero weight.',
+  ],
+  takeout: [
+    'Mara calls: take-out — hit it hard, clear their stone out.',
+    'Mara calls: take-out — right through it, brush hard.',
+  ],
+  guard: [
+    'Mara calls: guard — park it short, a wall in front of the house.',
+    'Mara calls: guard — bury the button behind it.',
+  ],
+  freeze: [
+    'Mara calls: freeze to our own, bury it behind the guard.',
+    'Mara calls: freeze — kiss our stone and stop dead.',
+  ],
+};
+
+/** One of Mara's lines for `call`, picked with the world's random. */
+export function maraLineFor(state, call) {
+  const lines = MARA_LINES[call] ?? MARA_LINES.draw;
+  return lines[state.random() < 0.5 ? 0 : 1];
+}
 
 export function createWorld(random) {
   const state = {
@@ -40,12 +68,14 @@ export function createWorld(random) {
     curlDir: 1,
     /** The stone now sliding, if any. */
     live: null,
-    stats: { takeouts: 0, draws: 0, guards: 0, sweeps: 0, thrown: 0 },
+    stats: { takeouts: 0, draws: 0, guards: 0, freezes: 0, sweeps: 0, thrown: 0 },
     /** Per-end scores, for the left panel. */
     history: [],
     /** End checklist: what this end has already seen. */
-    checklist: { draw: false, takeout: false, guard: false, win: false },
+    checklist: { draw: false, takeout: false, guard: false, freeze: false, win: false },
     message: '',
+    /** Skip Mara's spoken call for the throw in progress. */
+    maraLine: '',
     lastShot: null,
     endPoints: null,
     aiTimer: 0,
@@ -67,7 +97,7 @@ export function startMatch(state) {
   state.scores = { ember: 0, frost: 0 };
   state.hammer = 'ember';
   state.history = [];
-  state.stats = { takeouts: 0, draws: 0, guards: 0, sweeps: 0, thrown: 0 };
+  state.stats = { takeouts: 0, draws: 0, guards: 0, freezes: 0, sweeps: 0, thrown: 0 };
   state.over = false;
   beginEnd(state);
 }
@@ -76,7 +106,7 @@ export function beginEnd(state) {
   state.stones = [];
   state.thrown = 0;
   state.endPoints = null;
-  state.checklist = { draw: false, takeout: false, guard: false, win: false };
+  state.checklist = { draw: false, takeout: false, guard: false, freeze: false, win: false };
   state.turn = throwerFor(state, 0);
   state.message = `End ${state.end} of ${MATCH.ends} — ${TEAMS[state.turn].name} to throw`;
   beginThrow(state);
@@ -87,6 +117,9 @@ export function beginThrow(state) {
   state.callTimer = MATCH.callSeconds;
   state.phase = PHASE_CALL;
   state.aiTimer = state.turn === 'frost' ? range(state.random, 0.7, 1.4) : 0;
+  // Mara sizes up the sheet before the call: her suggestion is the line the
+  // decision strip shows, and the chosen call replaces it with its own line.
+  state.maraLine = maraLineFor(state, planShot(state, state.turn).call);
 }
 
 export function chooseCall(state, name) {
@@ -98,6 +131,7 @@ export function chooseCall(state, name) {
   state.aim = { x: SHEET.teeX, y: SHEET.centreY };
   state.phase = PHASE_AIM;
   state.message = call.hint;
+  state.maraLine = maraLineFor(state, name);
 }
 
 /** Speed, in sheet units per second, for a weight of 0..100. */
@@ -211,7 +245,26 @@ function settle(state) {
       state.stats.guards += 1;
       state.checklist.guard = true;
       state.message = 'Guard sits in front of the house.';
+    } else if (state.call === 'freeze') {
+      // A freeze counts when the stone comes to rest tight on a friendly
+      // stone in the house — close enough that the two read as one rock.
+      const mate = state.stones.find(
+        (s) => s !== live && s.team === state.turn && Math.hypot(s.x - live.x, s.y - live.y) <= 1.8,
+      );
+      if (mate) {
+        state.stats.freezes += 1;
+        state.checklist.freeze = true;
+        state.message = 'Freeze! Rests tight on our stone.';
+      } else {
+        state.message = 'Freeze comes up short of our stone.';
+      }
     }
+  } else if (live && state.call === 'guard' && live.x > SHEET.hogX && live.x < SHEET.teeX - SHEET.rings[0]) {
+    // A guard counts where a guard belongs: past the hog line, short of the
+    // house — not in the house, which is where the old check looked.
+    state.stats.guards += 1;
+    state.checklist.guard = true;
+    state.message = 'Guard sits in front of the house.';
   } else if (live) {
     state.message = `${TEAMS[state.turn].name} stone comes to rest outside the house.`;
   }
@@ -282,7 +335,8 @@ export function closestStones(state) {
 /**
  * Pick a call and an aim for `team`. The opponent draws to the button when
  * the house is empty, takes out the closest enemy stone when there is one,
- * and guards when it already holds the button. A little error keeps it human.
+ * freezes onto its own stone when it already holds the button, and guards
+ * when it holds something looser. A little error keeps it human.
  */
 export function planShot(state, team) {
   const enemy = team === 'ember' ? 'frost' : 'ember';
@@ -298,6 +352,11 @@ export function planShot(state, team) {
     call = 'takeout';
     target = { x: enemyClosest.x, y: enemyClosest.y };
   } else if (myClosest && distanceToButton(myClosest) < 1.2) {
+    // A friendly stone already sits on the button: freeze onto it and bury
+    // the pair behind whatever guard is up.
+    call = 'freeze';
+    target = { x: myClosest.x, y: myClosest.y };
+  } else if (myClosest && distanceToButton(myClosest) < 4.0) {
     call = 'guard';
     target = { x: SHEET.teeX - 12, y: SHEET.centreY + (state.random() < 0.5 ? -2.2 : 2.2) };
   }

@@ -1,6 +1,6 @@
 // Keyboard and pointer input. The mouse aims (its position on the sheet is the
 // target), the wheel or Up/Down sets the weight, Space or a click throws and
-// then sweeps while it is held, 1/2/3 pick the call, P pauses, R restarts.
+// then sweeps while it is held, 1/2/3/4 pick the call, P pauses, R restarts.
 // One-shot presses are queued as bit flags and taken once by the loop.
 export const ACTION_CONFIRM = 1;
 export const ACTION_PAUSE = 2;
@@ -10,7 +10,7 @@ export const ACTION_SWEEP = 8;
 const CONFIRM = new Set(['Space', 'Enter']);
 const PAUSE = new Set(['KeyP', 'Escape']);
 const RESTART = new Set(['KeyR']);
-const CALL_KEYS = { Digit1: 'draw', Digit2: 'takeout', Digit3: 'guard' };
+const CALL_KEYS = { Digit1: 'draw', Digit2: 'takeout', Digit3: 'guard', Digit4: 'freeze' };
 const CURL_KEYS = { KeyQ: -1, KeyE: 1 };
 
 export function createInput(canvas, onAim, onWeight, onAimNudge) {

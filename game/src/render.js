@@ -1,11 +1,13 @@
-// Every pixel the game draws: the evening arena, the sheet seen from above,
-// the stones, the brush trail, and the HUD the top-10 study calls for —
-// a decision box with numbered options, a left checklist, a right panel with
-// ice conditions and a mini house, a bottom row of round gauges, and a
-// quantified footer line.
+// Every pixel the game draws: the evening Lantern Rink — deep navy night,
+// big warm lanterns with halos and glow pools on the ice, pebble speckle and
+// a sheen on the sheet, a soft vignette — the sheet seen from above, the
+// stones, the brush trail, and the HUD the top-10 study calls for: a call
+// strip with numbered options and Skip Mara's spoken line, a left checklist,
+// a right panel with ice conditions and a mini house, a bottom row of round
+// gauges, end-by-end tabs in the top bar, and a quantified footer line.
 import { FIELD, MATCH, PALETTE, SHEET, TEAMS, FONT } from './config.js';
 import { distanceToButton, inHouse } from './physics.js';
-import { CALLS, PHASE_AIM, PHASE_CALL, PHASE_END, PHASE_OVER, PHASE_SLIDE, PHASE_TITLE, closestStones, weightToSpeed } from './world.js';
+import { PHASE_AIM, PHASE_CALL, PHASE_END, PHASE_OVER, PHASE_SLIDE, PHASE_TITLE, closestStones, weightToSpeed } from './world.js';
 
 export const SCREEN_TITLE = 'title';
 export const SCREEN_PLAY = 'play';
@@ -13,8 +15,9 @@ export const SCREEN_PAUSED = 'paused';
 export const SCREEN_END = 'end';
 export const SCREEN_OVER = 'over';
 
-// The sheet's rectangle on screen, in pixels.
-export const SHEET_RECT = { x: 160, y: 92, w: 960, h: 500 };
+// The sheet's rectangle on screen, in pixels. The top bar is two rows tall
+// (score row, then the end-by-end tabs), so the sheet starts at y = 116.
+export const SHEET_RECT = { x: 160, y: 116, w: 960, h: 476 };
 const SX = SHEET_RECT.w / SHEET.length;
 const SY = SHEET_RECT.h / SHEET.width;
 const CENTRE_Y = SHEET_RECT.y + SHEET_RECT.h / 2;
@@ -50,27 +53,46 @@ export function createRenderer(canvas) {
     iceLayer.width = SHEET_RECT.w;
     iceLayer.height = SHEET_RECT.h;
     const c = iceLayer.getContext('2d');
+    // Evening ice: deep blue-grey, darker toward the far end, never flat.
     const grad = c.createLinearGradient(0, 0, 0, SHEET_RECT.h);
-    grad.addColorStop(0, '#dceef7');
+    grad.addColorStop(0, '#5d7f9c');
     grad.addColorStop(0.5, PALETTE.ice);
-    grad.addColorStop(1, '#b9d4e2');
+    grad.addColorStop(1, '#45647e');
     c.fillStyle = grad;
     c.fillRect(0, 0, SHEET_RECT.w, SHEET_RECT.h);
+    // Warm lantern glow pools on the ice, one under each lantern overhead.
+    for (let x = 200; x <= 1080; x += 110) {
+      const lx = x - SHEET_RECT.x;
+      const pool = c.createRadialGradient(lx, 56, 4, lx, 56, 110);
+      pool.addColorStop(0, 'rgba(242,190,70,0.30)');
+      pool.addColorStop(0.55, 'rgba(242,190,70,0.10)');
+      pool.addColorStop(1, 'rgba(242,190,70,0)');
+      c.fillStyle = pool;
+      c.beginPath();
+      c.ellipse(lx, 56, 110, 46, 0, 0, Math.PI * 2);
+      c.fill();
+    }
+    // One broad warm pool over the house end, where the game is decided.
+    const house = c.createRadialGradient(845, 238, 10, 845, 238, 260);
+    house.addColorStop(0, 'rgba(242,190,70,0.14)');
+    house.addColorStop(1, 'rgba(242,190,70,0)');
+    c.fillStyle = house;
+    c.fillRect(560, 0, SHEET_RECT.w - 560, SHEET_RECT.h);
     // Pebble: thousands of tiny speckles, the texture a real sheet has.
-    c.fillStyle = 'rgba(255,255,255,0.35)';
-    for (let i = 0; i < 2600; i += 1) {
+    c.fillStyle = 'rgba(255,255,255,0.42)';
+    for (let i = 0; i < 3200; i += 1) {
       const x = Math.random() * SHEET_RECT.w;
       const y = Math.random() * SHEET_RECT.h;
       c.fillRect(x, y, 1.4, 1.4);
     }
-    c.fillStyle = 'rgba(120,160,190,0.18)';
-    for (let i = 0; i < 900; i += 1) {
+    c.fillStyle = 'rgba(90,130,165,0.22)';
+    for (let i = 0; i < 1100; i += 1) {
       const x = Math.random() * SHEET_RECT.w;
       const y = Math.random() * SHEET_RECT.h;
       c.fillRect(x, y, 1, 1);
     }
     // Faint skate marks along the sheet.
-    c.strokeStyle = 'rgba(140,175,200,0.25)';
+    c.strokeStyle = 'rgba(200,225,240,0.20)';
     c.lineWidth = 1;
     for (let i = 0; i < 26; i += 1) {
       const y = Math.random() * SHEET_RECT.h;
@@ -79,42 +101,85 @@ export function createRenderer(canvas) {
       c.bezierCurveTo(300, y + 8, 600, y - 8, SHEET_RECT.w, y + 4);
       c.stroke();
     }
+    // A soft sheen swept diagonally across the ice, like lamplight on it.
+    const sheen = c.createLinearGradient(0, SHEET_RECT.h, SHEET_RECT.w, 0);
+    sheen.addColorStop(0, 'rgba(255,240,200,0)');
+    sheen.addColorStop(0.45, 'rgba(255,240,200,0.07)');
+    sheen.addColorStop(0.55, 'rgba(255,240,200,0.02)');
+    sheen.addColorStop(1, 'rgba(255,240,200,0)');
+    c.fillStyle = sheen;
+    c.fillRect(0, 0, SHEET_RECT.w, SHEET_RECT.h);
   }
   buildIce();
 
   function drawArena() {
     ctx.fillStyle = PALETTE.backdrop;
     ctx.fillRect(0, 0, FIELD.width, FIELD.height);
-    // Warm lantern glow over the sheet: evening light, not flat noon.
-    const glow = ctx.createRadialGradient(640, 340, 60, 640, 340, 620);
-    glow.addColorStop(0, 'rgba(242,201,76,0.16)');
-    glow.addColorStop(0.6, 'rgba(120,90,200,0.07)');
-    glow.addColorStop(1, 'rgba(13,16,38,0)');
+    // Evening light: a warm wash from the lanterns overhead, cool blue at
+    // the edges, so the rink reads as night, not flat noon.
+    const glow = ctx.createRadialGradient(640, 110, 40, 640, 340, 640);
+    glow.addColorStop(0, 'rgba(242,190,70,0.22)');
+    glow.addColorStop(0.55, 'rgba(120,90,200,0.06)');
+    glow.addColorStop(1, 'rgba(7,10,30,0)');
     ctx.fillStyle = glow;
     ctx.fillRect(0, 0, FIELD.width, FIELD.height);
-    // Crowd boards above and below the sheet: rows of spectators.
-    for (const bandY of [58, 668]) {
-      ctx.fillStyle = PALETTE.boards;
-      ctx.fillRect(0, bandY, FIELD.width, 26);
-      for (let x = 8; x < FIELD.width; x += 14) {
-        const hue = (x * 7) % 5;
-        ctx.fillStyle = ['#e8542f', '#3fa7e8', '#f2c94c', '#58c98a', '#c97fd0'][hue];
-        ctx.beginPath();
-        ctx.arc(x, bandY + 12, 4.5, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-    // Lanterns: small warm dots strung above the sheet.
-    for (let x = 180; x <= 1100; x += 92) {
-      ctx.fillStyle = '#f2c94c';
+    // Lanterns: big warm paper lanterns strung between the top bar and the
+    // sheet, each with a halo and a cord — the rink's whole look.
+    for (let x = 200; x <= 1080; x += 110) {
+      ctx.strokeStyle = 'rgba(180,160,120,0.7)';
+      ctx.lineWidth = 1.5;
       ctx.beginPath();
-      ctx.arc(x, 72, 4, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = 'rgba(242,201,76,0.35)';
+      ctx.moveTo(x, 72);
+      ctx.lineTo(x, 82);
+      ctx.stroke();
+      const halo = ctx.createRadialGradient(x, 96, 2, x, 96, 30);
+      halo.addColorStop(0, 'rgba(242,201,76,0.55)');
+      halo.addColorStop(0.5, 'rgba(242,170,60,0.18)');
+      halo.addColorStop(1, 'rgba(242,170,60,0)');
+      ctx.fillStyle = halo;
       ctx.beginPath();
-      ctx.arc(x, 72, 9, 0, Math.PI * 2);
+      ctx.arc(x, 96, 30, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#f7c948';
+      ctx.beginPath();
+      ctx.ellipse(x, 96, 11, 13, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffe9a8';
+      ctx.beginPath();
+      ctx.ellipse(x - 3, 92, 4, 6, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(160,90,20,0.8)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x - 9, 92);
+      ctx.lineTo(x + 9, 92);
+      ctx.moveTo(x - 10, 99);
+      ctx.lineTo(x + 10, 99);
+      ctx.stroke();
+      ctx.fillStyle = '#8a5a1a';
+      ctx.fillRect(x - 4, 80, 8, 4);
+    }
+    // Crowd boards below the sheet: rows of spectators in the dark.
+    const bandY = 668;
+    ctx.fillStyle = PALETTE.boards;
+    ctx.fillRect(0, bandY, FIELD.width, 26);
+    for (let x = 8; x < FIELD.width; x += 14) {
+      const hue = (x * 7) % 5;
+      ctx.fillStyle = ['#e8542f', '#3fa7e8', '#f2c94c', '#58c98a', '#c97fd0'][hue];
+      ctx.beginPath();
+      ctx.arc(x, bandY + 12, 4.5, 0, Math.PI * 2);
       ctx.fill();
     }
+  }
+
+  /** A soft vignette over the arena and the sheet, before the HUD goes on. */
+  function drawVignette() {
+    const v = ctx.createRadialGradient(640, 350, 220, 640, 350, 720);
+    v.addColorStop(0, 'rgba(4,6,18,0)');
+    v.addColorStop(0.7, 'rgba(4,6,18,0.10)');
+    v.addColorStop(1, 'rgba(4,6,18,0.50)');
+    ctx.fillStyle = v;
+    ctx.fillRect(0, 0, FIELD.width, FIELD.height);
   }
 
   function drawSheet() {
@@ -166,9 +231,9 @@ export function createRenderer(canvas) {
   function drawTrail(stone) {
     for (const point of stone.trail) {
       const p = toScreen(point.x, point.y);
-      ctx.fillStyle = `rgba(255,255,255,${Math.max(0, 0.35 - point.age * 0.12)})`;
+      ctx.fillStyle = `rgba(255,255,255,${Math.max(0, 0.28 - point.age * 0.12)})`;
       ctx.beginPath();
-      ctx.ellipse(p.x, p.y, 9, 5, 0, 0, Math.PI * 2);
+      ctx.ellipse(p.x, p.y, 6, 3.5, 0, 0, Math.PI * 2);
       ctx.fill();
     }
   }
@@ -270,40 +335,69 @@ export function createRenderer(canvas) {
 
   function drawTopBar(state) {
     ctx.fillStyle = PALETTE.panel;
-    ctx.fillRect(0, 0, FIELD.width, 48);
+    ctx.fillRect(0, 0, FIELD.width, 72);
     ctx.fillStyle = PALETTE.text;
     ctx.font = `800 20px ${FONT}`;
     ctx.textAlign = 'left';
-    ctx.fillText('EMBER ICE', 16, 32);
+    ctx.fillText('EMBER ICE', 16, 30);
     ctx.fillStyle = PALETTE.muted;
     ctx.font = `400 12px ${FONT}`;
-    ctx.fillText('curling at the Lantern Rink', 132, 31);
+    ctx.fillText('curling at the Lantern Rink', 132, 29);
     ctx.textAlign = 'center';
     ctx.fillStyle = PALETTE.text;
     ctx.font = `700 16px ${FONT}`;
-    ctx.fillText(`END ${state.end} / ${MATCH.ends}`, 640, 31);
+    ctx.fillText(`END ${state.end} / ${MATCH.ends}`, 640, 29);
     const score = `${TEAMS.ember.short} ${state.scores.ember}  —  ${state.scores.frost} ${TEAMS.frost.short}`;
     ctx.font = `800 18px ${FONT}`;
-    ctx.fillText(score, 800, 32);
+    ctx.fillText(score, 800, 30);
     ctx.fillStyle = TEAMS[state.hammer].colour;
     ctx.font = `700 12px ${FONT}`;
-    ctx.fillText(`HAMMER: ${TEAMS[state.hammer].name.toUpperCase()}`, 1020, 31);
+    ctx.fillText(`HAMMER: ${TEAMS[state.hammer].name.toUpperCase()}`, 1020, 29);
     ctx.fillStyle = PALETTE.muted;
     ctx.font = `400 12px ${FONT}`;
     ctx.textAlign = 'right';
-    ctx.fillText(`stones ${state.thrown}/16`, 1264, 31);
+    ctx.fillText(`stones ${state.thrown}/16`, 1264, 29);
+    // End-by-end score strip: one small tab per finished end, plus the end
+    // in progress, so the match reads as a story at a glance.
+    const tabs = state.history.map((h) => {
+      const text = h.winner === null ? '0–0' : h.winner === 'ember' ? `${h.points}–0` : `0–${h.points}`;
+      return `E${h.end} ${text}`;
+    });
+    // In the scored-end pause the end just finished is already a tab; the
+    // current-end chip would repeat its number, so it is left out then.
+    if (state.phase !== PHASE_END && state.phase !== PHASE_OVER) tabs.push(`E${state.end} …`);
+    const tabW = 62;
+    const gap = 6;
+    const totalW = tabs.length * tabW + (tabs.length - 1) * gap;
+    let tx = 640 - totalW / 2;
+    tabs.forEach((label, i) => {
+      const finished = i < state.history.length;
+      ctx.fillStyle = finished ? '#232c5e' : 'rgba(35,44,94,0.35)';
+      roundRect(ctx, tx, 44, tabW, 22, 6);
+      ctx.fill();
+      ctx.strokeStyle = finished ? PALETTE.panelEdge : 'rgba(44,53,102,0.6)';
+      ctx.lineWidth = 1;
+      roundRect(ctx, tx, 44, tabW, 22, 6);
+      ctx.stroke();
+      ctx.fillStyle = finished ? PALETTE.text : PALETTE.muted;
+      ctx.font = `700 11px ${FONT}`;
+      ctx.textAlign = 'center';
+      ctx.fillText(label, tx + tabW / 2, 59);
+      tx += tabW + gap;
+    });
   }
 
   function drawChecklist(state) {
-    panel(8, 56, 136, 250, 'END PLAN');
+    panel(8, 80, 136, 280, 'END PLAN');
     const items = [
       ['Draw to the button', state.checklist.draw],
       ['Take-out', state.checklist.takeout],
       ['Guard in place', state.checklist.guard],
+      ['Freeze on our stone', state.checklist.freeze],
       ['Win the end', state.checklist.win],
     ];
     items.forEach(([label, done], i) => {
-      const y = 92 + i * 34;
+      const y = 116 + i * 34;
       ctx.fillStyle = done ? PALETTE.green : PALETTE.muted;
       ctx.font = `700 15px ${FONT}`;
       ctx.textAlign = 'left';
@@ -314,13 +408,13 @@ export function createRenderer(canvas) {
     });
     ctx.fillStyle = PALETTE.muted;
     ctx.font = `400 11px ${FONT}`;
-    ctx.fillText('Sweeping bends the', 18, 240);
-    ctx.fillText('stone — the brush is', 18, 256);
-    ctx.fillText('the steering wheel.', 18, 272);
-    ctx.fillText('Hold SPACE to sweep.', 18, 292);
-    panel(8, 316, 136, 150, 'ENDS');
+    ctx.fillText('Sweeping bends the', 18, 288);
+    ctx.fillText('stone — the brush is', 18, 304);
+    ctx.fillText('the steering wheel.', 18, 320);
+    ctx.fillText('Hold SPACE to sweep.', 18, 340);
+    panel(8, 370, 136, 170, 'ENDS');
     state.history.forEach((h, i) => {
-      const y = 344 + i * 20;
+      const y = 398 + i * 20;
       ctx.fillStyle = PALETTE.text;
       ctx.font = `400 12px ${FONT}`;
       ctx.textAlign = 'left';
@@ -332,12 +426,12 @@ export function createRenderer(canvas) {
       ctx.fillStyle = PALETTE.muted;
       ctx.font = `400 12px ${FONT}`;
       ctx.textAlign = 'left';
-      ctx.fillText('No ends scored yet.', 18, 344);
+      ctx.fillText('No ends scored yet.', 18, 398);
     }
   }
 
   function drawRightPanel(state) {
-    panel(1140, 56, 132, 170, 'ICE TONIGHT');
+    panel(1140, 80, 132, 170, 'ICE TONIGHT');
     const rows = [
       ['Pebble', 'Fresh'],
       ['Frost', 'Light'],
@@ -346,7 +440,7 @@ export function createRenderer(canvas) {
       ['Curl', state.curlDir === 0 ? 'Straight' : state.curlDir > 0 ? 'Turns up' : 'Turns down'],
     ];
     rows.forEach(([k, v], i) => {
-      const y = 88 + i * 26;
+      const y = 112 + i * 26;
       ctx.fillStyle = PALETTE.muted;
       ctx.font = `400 12px ${FONT}`;
       ctx.textAlign = 'left';
@@ -355,25 +449,25 @@ export function createRenderer(canvas) {
       ctx.textAlign = 'right';
       ctx.fillText(v, 1262, y);
     });
-    panel(1140, 236, 132, 120, 'LAST STONE');
+    panel(1140, 260, 132, 120, 'LAST STONE');
     const last = state.lastShot;
     ctx.fillStyle = PALETTE.text;
     ctx.font = `400 12px ${FONT}`;
     ctx.textAlign = 'left';
     if (last) {
-      const shortCall = { draw: 'Draw', takeout: 'Take-out', guard: 'Guard' }[last.call] ?? last.call;
-      ctx.fillText(`${TEAMS[last.team].name} — ${shortCall}`, 1150, 264);
-      ctx.fillText(`Weight ${last.weight} · ${weightToSpeed(last.weight).toFixed(1)} u/s`, 1150, 284);
-      ctx.fillText(`Curl ${last.curl === 0 ? 'none' : last.curl > 0 ? 'up' : 'down'} · swept ${(last.swept ?? 0).toFixed(1)} s`, 1150, 304);
-      ctx.fillText(`Stones in house: ${state.stones.filter(inHouse).length}`, 1150, 324);
+      const shortCall = { draw: 'Draw', takeout: 'Take-out', guard: 'Guard', freeze: 'Freeze' }[last.call] ?? last.call;
+      ctx.fillText(`${TEAMS[last.team].name} — ${shortCall}`, 1150, 288);
+      ctx.fillText(`Weight ${last.weight} · ${weightToSpeed(last.weight).toFixed(1)} u/s`, 1150, 308);
+      ctx.fillText(`Curl ${last.curl === 0 ? 'none' : last.curl > 0 ? 'up' : 'down'} · swept ${(last.swept ?? 0).toFixed(1)} s`, 1150, 328);
+      ctx.fillText(`Stones in house: ${state.stones.filter(inHouse).length}`, 1150, 348);
     } else {
       ctx.fillStyle = PALETTE.muted;
-      ctx.fillText('No stone thrown yet.', 1150, 264);
+      ctx.fillText('No stone thrown yet.', 1150, 288);
     }
     // Mini house: the stones in it, as dots.
-    panel(1140, 366, 132, 140, 'HOUSE');
+    panel(1140, 390, 132, 150, 'HOUSE');
     const cx = 1206;
-    const cy = 436;
+    const cy = 460;
     ctx.strokeStyle = '#c0392b';
     ctx.lineWidth = 2;
     ctx.beginPath();
@@ -399,8 +493,8 @@ export function createRenderer(canvas) {
     ctx.fillStyle = PALETTE.muted;
     ctx.font = `400 11px ${FONT}`;
     ctx.textAlign = 'left';
-    ctx.fillText(`Closest EMB ${best.ember === null ? '—' : best.ember.toFixed(1)}`, 1150, 496);
-    ctx.fillText(`Closest FRO ${best.frost === null ? '—' : best.frost.toFixed(1)}`, 1150, 512);
+    ctx.fillText(`Closest EMB ${best.ember === null ? '—' : best.ember.toFixed(1)}`, 1150, 520);
+    ctx.fillText(`Closest FRO ${best.frost === null ? '—' : best.frost.toFixed(1)}`, 1150, 536);
   }
 
   function drawGauge(cx, cy, label, value, max, display) {
@@ -455,7 +549,7 @@ export function createRenderer(canvas) {
     ctx.font = `400 11px ${FONT}`;
     ctx.textAlign = 'right';
     ctx.fillText(
-      `${MATCH.ends} ENDS · 16 STONES PER END · ${state.stats.takeouts} TAKE-OUTS · ${state.stats.draws} DRAWS · ${state.stats.guards} GUARDS · PROVED PLAYABLE`,
+      `${MATCH.ends} ENDS · 16 STONES PER END · ${state.stats.takeouts} TAKE-OUTS · ${state.stats.draws} DRAWS · ${state.stats.guards} GUARDS · ${state.stats.freezes} FREEZES · PROVED PLAYABLE`,
       1264,
       714,
     );
@@ -465,57 +559,58 @@ export function createRenderer(canvas) {
     ctx.fillText(state.message, 740, 676);
   }
 
-  function drawDecisionBox(state) {
-    ctx.fillStyle = 'rgba(13,16,38,0.55)';
-    ctx.fillRect(0, 0, FIELD.width, FIELD.height);
-    const w = 560;
-    const h = 300;
-    const x = (FIELD.width - w) / 2;
-    const y = 190;
+  /** Skip Mara's spoken call, in the strip between the sheet and the gauges. */
+  function drawMaraStrip(state) {
+    if (!state.maraLine) return;
     ctx.fillStyle = '#1a2148';
-    roundRect(ctx, x, y, w, h, 12);
-    ctx.fill();
-    ctx.strokeStyle = PALETTE.gold;
-    ctx.lineWidth = 2;
-    roundRect(ctx, x, y, w, h, 12);
-    ctx.stroke();
+    ctx.fillRect(160, 596, 960, 40);
     ctx.fillStyle = PALETTE.gold;
-    ctx.font = `800 22px ${FONT}`;
-    ctx.textAlign = 'center';
-    ctx.fillText('YOUR CALL', 640, y + 40);
+    ctx.fillRect(160, 596, 4, 40);
+    ctx.fillStyle = PALETTE.gold;
+    ctx.font = `800 12px ${FONT}`;
+    ctx.textAlign = 'left';
+    ctx.fillText('SKIP MARA', 176, 621);
     ctx.fillStyle = PALETTE.text;
-    ctx.font = `400 14px ${FONT}`;
-    ctx.fillText(`End ${state.end} · stone ${state.thrown + 1} of 16 · ${TEAMS[state.turn].name} to throw`, 640, y + 66);
-    ctx.fillStyle = PALETTE.muted;
-    ctx.font = `700 13px ${FONT}`;
-    ctx.fillText(`${Math.ceil(state.callTimer)} s — press 1, 2 or 3`, 640, y + 92);
-    Object.entries(CALLS).forEach(([key, call], i) => {
-      const num = i + 1;
-      const oy = y + 116 + i * 52;
-      ctx.fillStyle = '#232c5e';
-      roundRect(ctx, x + 24, oy, w - 48, 42, 8);
-      ctx.fill();
-      ctx.fillStyle = PALETTE.gold;
-      ctx.font = `800 16px ${FONT}`;
-      ctx.textAlign = 'left';
-      ctx.fillText(`${num}`, x + 40, oy + 27);
-      ctx.fillStyle = PALETTE.text;
-      ctx.font = `700 14px ${FONT}`;
-      ctx.fillText(call.name, x + 66, oy + 27);
-      ctx.fillStyle = PALETTE.muted;
-      ctx.font = `400 12px ${FONT}`;
-      ctx.textAlign = 'right';
-      ctx.fillText(`weight ${call.weight} — ${call.hint}`, x + w - 40, oy + 27);
-    });
+    ctx.font = `italic 400 13px ${FONT}`;
+    ctx.fillText(state.maraLine, 268, 621);
   }
 
+  /**
+   * The call is a bottom strip, not a centre modal: the sheet and the house
+   * stay visible while the skip talks and the player picks.
+   */
+  function drawDecisionBox(state) {
+    ctx.fillStyle = '#1a2148';
+    ctx.fillRect(160, 596, 960, 40);
+    ctx.fillStyle = PALETTE.gold;
+    ctx.fillRect(160, 596, 4, 40);
+    ctx.fillStyle = PALETTE.gold;
+    ctx.font = `800 12px ${FONT}`;
+    ctx.textAlign = 'left';
+    ctx.fillText('YOUR CALL', 176, 612);
+    ctx.fillStyle = PALETTE.text;
+    ctx.font = `italic 400 13px ${FONT}`;
+    ctx.fillText(state.maraLine || 'Mara studies the house…', 268, 612);
+    ctx.fillStyle = PALETTE.text;
+    ctx.font = `700 13px ${FONT}`;
+    ctx.fillText('1 Draw · 2 Take-out · 3 Guard · 4 Freeze', 268, 630);
+    ctx.fillStyle = PALETTE.muted;
+    ctx.font = `400 12px ${FONT}`;
+    ctx.textAlign = 'right';
+    ctx.fillText(`End ${state.end} · stone ${state.thrown + 1} of 16 · ${TEAMS[state.turn].name} to throw · ${Math.ceil(state.callTimer)} s`, 1104, 630);
+  }
+
+  /**
+   * A small card at the top of the sheet, not a centre modal: the house and
+   * the stones stay visible underneath it.
+   */
   function overlay(title, lines, hint) {
-    ctx.fillStyle = 'rgba(13,16,38,0.6)';
+    ctx.fillStyle = 'rgba(7,10,30,0.35)';
     ctx.fillRect(0, 0, FIELD.width, FIELD.height);
-    const w = 620;
-    const h = 300;
+    const w = 520;
+    const h = 150 + lines.length * 8;
     const x = (FIELD.width - w) / 2;
-    const y = 200;
+    const y = 116;
     ctx.fillStyle = '#1a2148';
     roundRect(ctx, x, y, w, h, 12);
     ctx.fill();
@@ -524,19 +619,19 @@ export function createRenderer(canvas) {
     roundRect(ctx, x, y, w, h, 12);
     ctx.stroke();
     ctx.fillStyle = PALETTE.gold;
-    ctx.font = `800 28px ${FONT}`;
+    ctx.font = `800 24px ${FONT}`;
     ctx.textAlign = 'center';
-    ctx.fillText(title, 640, y + 56);
+    ctx.fillText(title, 640, y + 44);
     ctx.fillStyle = PALETTE.text;
-    ctx.font = `400 16px ${FONT}`;
-    lines.forEach((line, i) => ctx.fillText(line, 640, y + 100 + i * 30));
+    ctx.font = `400 15px ${FONT}`;
+    lines.forEach((line, i) => ctx.fillText(line, 640, y + 76 + i * 28));
     ctx.fillStyle = PALETTE.muted;
     ctx.font = `400 13px ${FONT}`;
-    ctx.fillText(hint, 640, y + 100 + lines.length * 30 + 12);
+    ctx.fillText(hint, 640, y + 76 + lines.length * 28 + 10);
   }
 
   function drawTitle(state, best) {
-    ctx.fillStyle = 'rgba(13,16,38,0.45)';
+    ctx.fillStyle = 'rgba(7,10,30,0.30)';
     ctx.fillRect(0, 0, FIELD.width, FIELD.height);
     ctx.fillStyle = PALETTE.gold;
     ctx.font = `800 64px ${FONT}`;
@@ -554,7 +649,7 @@ export function createRenderer(canvas) {
     ctx.fillText('Press SPACE or click to play', 640, 420);
     ctx.fillStyle = PALETTE.muted;
     ctx.font = `400 13px ${FONT}`;
-    ctx.fillText('Mouse aims · wheel or ↑ ↓ sets the weight · hold SPACE to sweep · 1 2 3 pick the call · Q / E set the turn', 640, 452);
+    ctx.fillText('Mouse aims · wheel or ↑ ↓ sets the weight · hold SPACE to sweep · 1 2 3 4 pick the call · Q / E set the turn', 640, 452);
     if (best > 0) {
       ctx.fillStyle = PALETTE.gold;
       ctx.font = `700 14px ${FONT}`;
@@ -570,9 +665,12 @@ export function createRenderer(canvas) {
       drawSheet();
       drawAim(state, prediction);
       drawStones(state, sweeping);
+      drawVignette();
       drawTopBar(state);
       drawChecklist(state);
       drawRightPanel(state);
+      if (state.phase === PHASE_CALL) drawDecisionBox(state);
+      else if ((state.phase === PHASE_AIM || state.phase === PHASE_SLIDE) && screen !== SCREEN_TITLE) drawMaraStrip(state);
       drawBottomBar(state);
       if (screen === SCREEN_TITLE || state.phase === PHASE_TITLE) drawTitle(state, best);
       else if (screen === SCREEN_PAUSED) {
@@ -593,7 +691,7 @@ export function createRenderer(canvas) {
           winner ? `${TEAMS[winner].name.toUpperCase()} WINS` : 'A DRAWN MATCH',
           [
             `Final score — Ember ${state.scores.ember} : ${state.scores.frost} Frost`,
-            `${state.stats.takeouts} take-outs · ${state.stats.draws} draws · ${state.stats.guards} guards`,
+            `${state.stats.takeouts} take-outs · ${state.stats.draws} draws · ${state.stats.guards} guards · ${state.stats.freezes} freezes`,
             `8 ends · 16 stones an end · every stone played to rest`,
           ],
           'Press R to play again',

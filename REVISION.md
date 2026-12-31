@@ -59,9 +59,52 @@ shots were also re-staged so the stone in question is Ember's — the human
 side — instead of Frost's. The house now shows 5–6 mixed stones mid-end
 and 16 in the scored end, with the mini-map and "Closest" lines agreeing.
 
+## v5 — R2: evening rink, Skip Mara, a fourth call, no more modal walls
+
+A. The Lantern Rink is now visible: deep navy night, nine big paper
+lanterns with halos and cords strung above the sheet, warm amber glow
+pools on the ice under each one, evening-blue ice with pebble speckle, a
+diagonal sheen and a soft vignette. The HUD layout and all panels are
+unchanged; the first screenshot reads "evening lantern rink" at a glance.
+B. Skip Mara speaks: every call carries one of her lines ("Mara calls:
+freeze to our own, bury it behind the guard."), two wordings per call.
+The decision strip shows her suggestion before the pick; the strip under
+the sheet shows the chosen line while the stone slides.
+C. A fourth call, Freeze (key 4, weight 46): it aims at a friendly stone
+in the house and rests touching it, counted in the footer, the checklist
+and the match-over line; the opponent freezes when its own stone sits on
+the button, and the autopilot's aim compensation and no-sweep rule cover
+it like a draw.
+D. The centre modals are gone: YOUR CALL is now a two-line strip under
+the sheet, and END SCORED is a small card at the top of the sheet, so the
+house and its stones stay visible in both frames.
+E. The top bar grew a second row: one small tab per finished end
+(E1 2–0, E2 0–1, …) plus the end in progress.
+F. All four screenshots re-staged and re-rendered with shoot.py, mid-match
+with non-zero scores, Mara's line in the call shot, 16 stones in the end
+shot. 1280×720, each under 256 KiB.
+
+**What the test caught:** three things. (1) A guard could never count:
+the old code counted a guard only when the stone rested *in* the house,
+but guard weight rests at x = 75.7, short of the house — so every R1
+footer read 0 GUARDS even when guards were played. A guard now counts
+when it rests past the hog line and short of the house, and the self-test
+has a guard check for it. (2) The first freeze band (own stone within
+2.0 of the button) crowded the guard out of the autopilot entirely;
+narrowing it to 1.2 restored the guard's band. Autopilot matches still
+show guards = 0 on all six seeds — draws land too tight for the guard
+band to trigger — left as is: the call itself works and counts, and
+widening draw error to force guards would have broken draw accuracy.
+(3) The scored-end shot showed the tab "E1 0–1" twice: the current-end
+chip repeated the finished end's number. The chip is now left out while
+the end is being scored. A first ice-darkening pass still read pale
+blue-grey on the cover, so the gradient was darkened again and the
+vignette deepened; the brush trail read as a fat white smear and was
+slimmed.
+
 ## Final state
 
-Self-test 11/11 on six seeds (1, 2, 3, 7, 42, 99). `node main.ts` writes
+Self-test 14/14 on six seeds (1, 2, 3, 7, 42, 99). `node main.ts` writes
 the dossier and copies game/ + 4 screenshots (exit 0); a broken game
 script fails loudly (exit 1, file named). Screenshots are real renders of
 the game's own code in headless Chromium, 1280×720, each under 256 KiB.
