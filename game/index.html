@@ -3,19 +3,17 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Ember Ice — Curling at the Lantern Rink</title>
+<title>Ember Ice — Lantern Rink Curling</title>
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #0d1026; }
-  #game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0a1128; }
+  #game { position: fixed; inset: 0; margin: auto; display: block; touch-action: none; }
   /* Read aloud, never shown: the status line screen readers announce. */
   #status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  #selftest { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: pre; }
 </style>
 </head>
 <body>
-<canvas id="game" aria-label="Ember Ice: a curling game. Aim with the mouse, set the weight with the wheel, hold Space to sweep."></canvas>
+<canvas id="game" width="1280" height="720" aria-label="Ember Ice: evening lantern-rink curling. Skip Mara calls the shots — draw, take-out, guard or freeze — across 8 ends."></canvas>
 <p id="status" role="status" aria-live="polite"></p>
-<pre id="selftest"></pre>
 <script type="module" src="./src/main.js"></script>
 </body>
 </html>

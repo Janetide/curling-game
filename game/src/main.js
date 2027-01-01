@@ -1,194 +1,87 @@
-// Boot and the one loop: input is read every frame, the world advances in
-// fixed 1/60 s steps, and the renderer paints what is there. Ember is the
-// human side; Frost is played by the opponent in world.js. The game moves
-// between title, call, aim, slide, end and match-over screens.
-//
-// ?seed=N fixes the random pattern. ?shot=start|play|call|end (with &seed=N)
-// stages that scene instead of running the loop, paints it twice and sets
-// window.__shotReady for a screenshot. ?selftest=1 runs the in-page checks
-// and writes their JSON into #selftest.
-import { BEST_KEY, STEP } from './config.js';
-import { createRandom } from './random.js';
-import { autoThrow, beginThrow, chooseCall, createWorld, nextEnd, predictPath, release, startMatch, step } from './world.js';
-import { ACTION_CONFIRM, ACTION_PAUSE, ACTION_RESTART, createInput } from './input.js';
-import { createRenderer, fromScreen, SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
-import { stageShot } from './shots.js';
-import { runSelfTest } from './selftest.js';
-import { PHASE_AIM, PHASE_CALL, PHASE_END, PHASE_OVER, PHASE_SLIDE, PHASE_TITLE } from './world.js';
-
-/** The longest frame the loop catches up on; a longer stall is dropped. */
-const MAX_FRAME = 0.25;
-
-const params = new URLSearchParams(window.location.search);
-const shot = params.get('shot');
-const selftest = params.get('selftest');
-const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
-const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 4294967296);
+// Ember Ice — Lantern Rink. Bootstrap, game loop, shot mode and self-test.
+import { CANVAS_W, CANVAS_H } from './config.js';
+import { createMatch, tick, nextEnd } from './world.js';
+import { attachInput } from './input.js';
+import { render } from './render.js';
+import { applyShot } from './shots.js';
+import { runSelfTests, selfTestSummary } from './selftest.js';
 
 const canvas = document.getElementById('game');
-const status = document.getElementById('status');
-const state = createWorld(createRandom(seed));
-const renderer = createRenderer(canvas);
+const ctx = canvas.getContext('2d');
+const statusEl = document.getElementById('status');
+const params = new URLSearchParams(location.search);
+const seed = Number(params.get('seed') || '1') || 1;
+const shot = params.get('shot');
+const selftest = params.get('selftest') === '1';
 
-function readBest() {
-  try {
-    return window.localStorage.getItem(BEST_KEY) ?? '';
-  } catch {
-    return '';
-  }
+function fitCanvas() {
+  const scale = Math.min(window.innerWidth / CANVAS_W, window.innerHeight / CANVAS_H);
+  canvas.style.width = `${Math.floor(CANVAS_W * scale)}px`;
+  canvas.style.height = `${Math.floor(CANVAS_H * scale)}px`;
 }
+window.addEventListener('resize', fitCanvas);
+fitCanvas();
 
-function saveBest(value) {
-  try {
-    window.localStorage.setItem(BEST_KEY, value);
-  } catch {
-    // Storage can be off: the best result then lasts this visit only.
+const state = createMatch(seed);
+
+// Self-test mode: run the checks, print them on the page and in the
+// console, and freeze the frame on the results.
+if (selftest) {
+  const results = runSelfTests();
+  const allPass = results.every((r) => r.passed === r.total);
+  const lines = results.map((r) => {
+    const failed = r.checks.filter((c) => !c.ok).map((c) => c.name);
+    return `seed ${r.seed}: ${r.passed}/${r.total}${failed.length ? ' FAIL: ' + failed.join('; ') : ''}`;
+  });
+  const text = `EMBER ICE SELF-TEST — ${allPass ? 'ALL GREEN' : 'FAILURES'} — ${selfTestSummary(results)}`;
+  statusEl.textContent = text + ' | ' + lines.join(' | ');
+  document.title = text;
+  window.__selftest = { allPass, results };
+  ctx.fillStyle = '#0a1128';
+  ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+  ctx.fillStyle = allPass ? '#7ddc8a' : '#ff8a7a';
+  ctx.font = 'bold 30px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText(allPass ? 'SELF-TEST: ALL GREEN' : 'SELF-TEST: FAILURES', 40, 70);
+  ctx.fillStyle = '#c9d6f2';
+  ctx.font = '16px sans-serif';
+  results.forEach((r, i) => {
+    ctx.fillStyle = r.passed === r.total ? '#7ddc8a' : '#ff8a7a';
+    ctx.fillText(`seed ${r.seed}: ${r.passed}/${r.total} checks`, 40, 120 + i * 34);
+    const failed = r.checks.filter((c) => !c.ok);
+    if (failed.length > 0) {
+      ctx.fillStyle = '#ff8a7a';
+      ctx.font = '13px sans-serif';
+      failed.forEach((f, j) => ctx.fillText(`  ✗ ${f.name}`, 220, 120 + i * 34 + j * 18));
+      ctx.font = '16px sans-serif';
+    }
+  });
+  ctx.fillStyle = '#8fa8d8';
+  ctx.font = '14px sans-serif';
+  ctx.fillText('14 checks per seed: rng · 8 ends · 16 stones · draw · hog line · back line ·', 40, 360);
+  ctx.fillText('collision · sweep · curl · scoring · freeze touching · freeze weight 46 ·', 40, 384);
+  ctx.fillText('autopilot picks freeze · full match 8 ends / 128 stones.', 40, 408);
+} else if (shot) {
+  // Shot mode: a frozen mid-match frame for screenshots.
+  if (!applyShot(state, shot)) {
+    statusEl.textContent = `unknown shot: ${shot}`;
   }
-}
-
-function runShot(name) {
-  const scene = stageShot(name, state);
-  let painted = 0;
-  function paint() {
-    renderer.draw(state, scene.screen, scene.best, null, scene.sweeping);
-    painted += 1;
-    if (painted < 2) requestAnimationFrame(paint);
-    else window.__shotReady = true;
-  }
-  requestAnimationFrame(paint);
-}
-
-function runTests() {
-  const report = runSelfTest(createRandom(seed));
-  const pre = document.getElementById('selftest');
-  pre.textContent = JSON.stringify(report, null, 2);
+  statusEl.textContent = `Ember Ice — ${shot} shot, seed ${seed}. End ${state.end}, EMBER ${state.score.red}–${state.score.blue} FROST. ${state.callLine}`;
+  render(ctx, state);
   window.__shotReady = true;
-  window.__selftest = report;
-}
-
-function runGame() {
-  let screen = SCREEN_TITLE;
-  let best = readBest();
-  let accumulator = 0;
+} else {
+  attachInput(canvas, state);
+  statusEl.textContent = 'Ember Ice — Lantern Rink curling. End 1, EMBER to throw. Pick a call.';
   let last = performance.now();
-  let paused = false;
-  let prediction = null;
-
-  const input = createInput(
-    canvas,
-    (px, py) => {
-      if (state.phase !== PHASE_AIM || state.turn !== 'ember') return;
-      const aim = fromScreen(px, py);
-      state.aim = {
-        x: Math.max(24, Math.min(96, aim.x)),
-        y: Math.max(0.5, Math.min(11.5, aim.y)),
-      };
-    },
-    (delta) => {
-      if (state.phase !== PHASE_AIM) return;
-      state.weight = Math.max(0, Math.min(100, state.weight + delta));
-    },
-    (dx, dy) => {
-      if (state.phase !== PHASE_AIM || state.turn !== 'ember') return;
-      state.aim = {
-        x: Math.max(24, Math.min(96, state.aim.x + dx)),
-        y: Math.max(0.5, Math.min(11.5, state.aim.y + dy)),
-      };
-    },
-  );
-  input.onCall((name) => {
-    if (state.phase === PHASE_CALL && state.turn === 'ember') chooseCall(state, name);
-  });
-  input.onCurl((dir) => {
-    if (state.phase === PHASE_AIM) state.curlDir = dir;
-  });
-
-  function announce(message) {
-    status.textContent = message;
-  }
-
-  function handleActions() {
-    const actions = input.takeActions();
-    if (actions & ACTION_RESTART && (screen === SCREEN_OVER || state.phase === PHASE_OVER)) {
-      startMatch(state);
-      screen = SCREEN_PLAY;
-      announce('New match. Ember to throw first.');
-      return;
-    }
-    if (actions & ACTION_PAUSE && screen === SCREEN_PLAY) {
-      paused = !paused;
-      announce(paused ? 'Paused.' : 'Playing.');
-      return;
-    }
-    if (!(actions & ACTION_CONFIRM)) return;
-    if (screen === SCREEN_TITLE || state.phase === PHASE_TITLE) {
-      startMatch(state);
-      screen = SCREEN_PLAY;
-      announce(`Playing. End 1 of 8. ${state.turn === 'ember' ? 'Your throw — pick a call.' : 'Frost to throw.'}`);
-    } else if (state.phase === PHASE_AIM && state.turn === 'ember') {
-      release(state);
-      announce('Stone away — hold SPACE to sweep.');
-    } else if (state.phase === PHASE_END) {
-      nextEnd(state);
-      if (state.phase === PHASE_OVER) {
-        screen = SCREEN_OVER;
-        const result = `Ember ${state.scores.ember}–${state.scores.frost} Frost`;
-        if (!best || state.scores.ember > state.scores.frost) saveBest(result);
-        announce(`Match over. ${result}.`);
-      } else {
-        announce(`End ${state.end}. ${state.turn === 'ember' ? 'Your throw.' : 'Frost to throw.'}`);
-      }
-    }
-  }
-
-  function stepWorld() {
-    if (paused) return;
-    if (state.phase === PHASE_CALL && state.turn === 'frost') {
-      state.aiTimer -= STEP;
-      if (state.aiTimer <= 0) autoThrow(state, 'frost');
-      return;
-    }
-    if (state.phase === PHASE_AIM && state.turn === 'ember') {
-      prediction = predictPath(state);
-      return;
-    }
-    prediction = null;
-    const event = step(state, STEP, input.sweeping());
-    if (event === 'end') screen = SCREEN_PLAY;
-  }
-
   function frame(now) {
-    requestAnimationFrame(frame);
-    accumulator += Math.min((now - last) / 1000, MAX_FRAME);
+    const dt = Math.min(0.05, (now - last) / 1000);
     last = now;
-    handleActions();
-    if (screen === SCREEN_TITLE || screen === SCREEN_PLAY) {
-      while (accumulator >= STEP && !paused) {
-        stepWorld();
-        accumulator -= STEP;
-        if (state.phase === PHASE_OVER) {
-          screen = SCREEN_OVER;
-          break;
-        }
-      }
-      if (paused) accumulator = 0;
-    } else {
-      accumulator = 0;
-    }
-    renderer.draw(state, paused ? SCREEN_PAUSED : screen, best, prediction, input.sweeping());
+    if (!state.frozen) tick(state, dt);
+    render(ctx, state);
+    statusEl.textContent =
+      `Ember Ice — End ${state.end}/8, EMBER ${state.score.red}–${state.score.blue} FROST, ` +
+      `${state.turn === 'red' ? 'EMBER' : 'FROST'} to throw. ${state.callLine || state.message}`;
+    requestAnimationFrame(frame);
   }
-
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden && screen === SCREEN_PLAY) {
-      paused = true;
-      announce('Paused.');
-    }
-  });
-
-  announce('Ember Ice. Press Space or click to start.');
   requestAnimationFrame(frame);
 }
-
-if (selftest) runTests();
-else if (shot) runShot(shot);
-else runGame();

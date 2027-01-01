@@ -1,99 +1,110 @@
-// Keyboard and pointer input. The mouse aims (its position on the sheet is the
-// target), the wheel or Up/Down sets the weight, Space or a click throws and
-// then sweeps while it is held, 1/2/3/4 pick the call, P pauses, R restarts.
-// One-shot presses are queued as bit flags and taken once by the loop.
-export const ACTION_CONFIRM = 1;
-export const ACTION_PAUSE = 2;
-export const ACTION_RESTART = 4;
-export const ACTION_SWEEP = 8;
+// Keyboard and mouse: drag from the hack to aim and weigh a throw,
+// hold pointer or Space to sweep, 1-4 to pick a call, A for autopilot,
+// N to move on after a scored end, R to restart the match.
+import { HACK, CALLS, WEIGHTS } from './config.js';
+import { setCall, playerThrow, nextEnd, createMatch } from './world.js';
 
-const CONFIRM = new Set(['Space', 'Enter']);
-const PAUSE = new Set(['KeyP', 'Escape']);
-const RESTART = new Set(['KeyR']);
-const CALL_KEYS = { Digit1: 'draw', Digit2: 'takeout', Digit3: 'guard', Digit4: 'freeze' };
-const CURL_KEYS = { KeyQ: -1, KeyE: 1 };
+export function attachInput(canvas, state, onRestart) {
+  let dragging = false;
+  let dragStart = null;
 
-export function createInput(canvas, onAim, onWeight, onAimNudge) {
-  let actions = 0;
-  let sweepHeld = false;
+  function canvasPos(event) {
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: (event.clientX - rect.left) * (canvas.width / rect.width),
+      y: (event.clientY - rect.top) * (canvas.height / rect.height),
+    };
+  }
 
-  window.addEventListener('keydown', (event) => {
-    if (CONFIRM.has(event.code)) {
-      if (!event.repeat) actions |= ACTION_CONFIRM;
-      sweepHeld = true;
-    } else if (PAUSE.has(event.code)) {
-      if (!event.repeat) actions |= ACTION_PAUSE;
-    } else if (RESTART.has(event.code)) {
-      if (!event.repeat) actions |= ACTION_RESTART;
-    } else if (CALL_KEYS[event.code]) {
-      actions |= 16;
-      onCallKey(CALL_KEYS[event.code]);
-    } else if (CURL_KEYS[event.code] !== undefined) {
-      onCurlKey(CURL_KEYS[event.code]);
-    } else if (event.code === 'ArrowUp') {
-      onWeight(2);
-    } else if (event.code === 'ArrowDown') {
-      onWeight(-2);
-    } else if (event.code === 'ArrowLeft') {
-      onAimNudge(-0.4, 0);
-    } else if (event.code === 'ArrowRight') {
-      onAimNudge(0.4, 0);
-    } else {
+  canvas.addEventListener('pointerdown', (event) => {
+    const p = canvasPos(event);
+    if (state.phase === 'scoring' || state.phase === 'matchEnd') {
+      nextEnd(state);
       return;
     }
-    event.preventDefault();
+    if (state.phase === 'sliding') {
+      state.sweeping = true; // brush on the ice
+      return;
+    }
+    if (state.phase === 'aim') {
+      dragging = true;
+      dragStart = { x: HACK.x, y: HACK.y };
+      state.aim = { x: p.x, y: p.y, weight: 0 };
+    }
   });
-  window.addEventListener('keyup', (event) => {
-    if (CONFIRM.has(event.code)) sweepHeld = false;
-  });
-  window.addEventListener('blur', () => {
-    sweepHeld = false;
-  });
-
-  let callHandler = null;
-  let curlHandler = null;
-  function onCallKey(name) {
-    if (callHandler) callHandler(name);
-  }
-  function onCurlKey(dir) {
-    if (curlHandler) curlHandler(dir);
-  }
 
   canvas.addEventListener('pointermove', (event) => {
-    const rect = canvas.getBoundingClientRect();
-    onAim((event.clientX - rect.left) * (canvas.width / rect.width), (event.clientY - rect.top) * (canvas.height / rect.height));
+    if (!dragging || state.phase !== 'aim') return;
+    const p = canvasPos(event);
+    // Drag up the sheet: the further the drag, the heavier the throw.
+    const dx = p.x - HACK.x;
+    const dy = HACK.y - p.y; // positive while dragging toward the house
+    const len = Math.hypot(dx, dy);
+    const weight = 90 + Math.min(260, len * 0.55);
+    state.aim = { x: HACK.x + dx, y: HACK.y - dy, weight };
   });
-  canvas.addEventListener('pointerdown', (event) => {
-    const rect = canvas.getBoundingClientRect();
-    onAim((event.clientX - rect.left) * (canvas.width / rect.width), (event.clientY - rect.top) * (canvas.height / rect.height));
-    actions |= ACTION_CONFIRM;
-    sweepHeld = true;
-  });
-  canvas.addEventListener('pointerup', () => {
-    sweepHeld = false;
-  });
-  canvas.addEventListener('wheel', (event) => {
-    onWeight(event.deltaY < 0 ? 3 : -3);
-    event.preventDefault();
-  }, { passive: false });
 
-  return {
-    direction() {
-      return 0;
-    },
-    takeActions() {
-      const taken = actions;
-      actions = 0;
-      return taken;
-    },
-    sweeping() {
-      return sweepHeld;
-    },
-    onCall(handler) {
-      callHandler = handler;
-    },
-    onCurl(handler) {
-      curlHandler = handler;
-    },
-  };
+  canvas.addEventListener('pointerup', (event) => {
+    if (state.sweeping) {
+      state.sweeping = false;
+      return;
+    }
+    if (!dragging) return;
+    dragging = false;
+    if (state.phase !== 'aim' || !state.aim) return;
+    const p = canvasPos(event);
+    const dx = p.x - HACK.x;
+    const dy = HACK.y - p.y;
+    const len = Math.hypot(dx, dy);
+    if (len < 12) {
+      state.aim = null; // a tap is not a throw
+      return;
+    }
+    const weight = 90 + Math.min(260, len * 0.55);
+    playerThrow(state, state.aim.x, state.aim.y, weight);
+    state.aim = null;
+  });
+
+  window.addEventListener('keydown', (event) => {
+    if (event.repeat) return;
+    const key = event.key.toLowerCase();
+    if (state.phase === 'call' && ['1', '2', '3', '4'].includes(key)) {
+      setCall(state, CALLS[Number(key) - 1]);
+    } else if (key === ' ' && state.phase === 'sliding') {
+      state.sweeping = true;
+      event.preventDefault();
+    } else if (key === 'a') {
+      state.autopilot = !state.autopilot;
+      state.message = state.autopilot
+        ? 'Autopilot on — Mara plays both sides.'
+        : 'Autopilot off — your call, your throw.';
+    } else if (key === 'n' && (state.phase === 'scoring' || state.phase === 'matchEnd')) {
+      nextEnd(state);
+    } else if (key === 'r') {
+      const fresh = createMatch(state.seed);
+      Object.keys(fresh).forEach((k) => { state[k] = fresh[k]; });
+      if (onRestart) onRestart();
+    }
+  });
+
+  window.addEventListener('keyup', (event) => {
+    if (event.key === ' ') state.sweeping = false;
+  });
+
+  // The call strip buttons are drawn on the canvas; a click on one is a
+  // call pick. Hit areas are exported for the renderer to share.
+  canvas.addEventListener('click', (event) => {
+    if (state.phase !== 'call') return;
+    const p = canvasPos(event);
+    for (const hit of state._callHits || []) {
+      if (p.x >= hit.x && p.x <= hit.x + hit.w && p.y >= hit.y && p.y <= hit.y + hit.h) {
+        setCall(state, hit.call);
+        return;
+      }
+    }
+  });
+}
+
+export function callWeightHint(call) {
+  return WEIGHTS[call] || WEIGHTS.draw;
 }

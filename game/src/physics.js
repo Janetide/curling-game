@@ -1,124 +1,147 @@
-// One stone's slide: friction slows it, the turn bends it sideways (more as it
-// slows, the way a real stone curls late), and the brush keeps it going
-// straighter. Stones are circles in sheet units; a hit swaps velocity along
-// the line between their centres, with a little energy lost.
-import { SHEET, THROW } from './config.js';
+// Stone physics: friction, curl, sweeping, collisions, hog/back-line rules.
+// All in canvas pixels and seconds; pure functions over stone objects so
+// the self-test and the autopilot can simulate throws without a canvas.
+import {
+  STONE_R, SHEET, HOUSE, BACK_LINE_Y, FAR_HOG_Y,
+  FRICTION, SWEEP_FRICTION, CURL_ACCEL, SWEEP_CURL, STOP_SPEED,
+} from './config.js';
 
-/** A stone at rest on the sheet (or in hand). */
-export function makeStone(team, id) {
+export function makeStone(team, x, y) {
   return {
-    id,
-    team,
-    x: SHEET.hackX,
-    y: SHEET.centreY,
-    vx: 0,
-    vy: 0,
-    /** -1 curls down the sheet, 1 curls up it, 0 runs straight. */
-    curlDir: 0,
-    moving: false,
-    /** Where the brush has been: recent swept positions, for the trail. */
-    trail: [],
-    /** Seconds spent under the brush this throw. */
-    swept: 0,
+    team, x, y, vx: 0, vy: 0, r: STONE_R,
+    moving: false, thrown: false, swept: false,
+    handle: 1, // +1 curls one way, -1 the other
+    trail: [], // brush trail points while sweeping
+    out: false, outReason: null,
   };
 }
 
-/** True once the stone is barely moving. */
-export function atRest(stone) {
-  return Math.hypot(stone.vx, stone.vy) < 0.12;
-}
-
-/**
- * Advance one stone by `dt` seconds. `sweeping` is true while a brush is on
- * the ice ahead of it. Returns true while it is still moving.
- */
+// One physics step. `sweeping` is true while a brush is on the ice ahead
+// of this stone: it cuts friction (stone runs further) and halves curl
+// (stone runs straighter). Curl bends the stone sideways, perpendicular
+// to travel, in the direction of the handle.
 export function stepStone(stone, dt, sweeping) {
-  if (!stone.moving) return false;
+  if (!stone.moving) return;
   const speed = Math.hypot(stone.vx, stone.vy);
-  if (speed < 0.12) {
+  if (speed <= STOP_SPEED) {
     stone.vx = 0;
     stone.vy = 0;
     stone.moving = false;
-    return false;
+    return;
   }
-  const friction = sweeping ? THROW.sweepFriction : THROW.friction;
-  const drag = Math.min(speed, friction * dt);
-  stone.vx -= (stone.vx / speed) * drag;
-  stone.vy -= (stone.vy / speed) * drag;
-  // Curl grows as the stone slows: a stone curls most in its last few metres.
-  // curlDir 1 bends it toward the top of the sheet, -1 toward the bottom.
-  const curl = sweeping ? THROW.sweepCurl : THROW.curl;
-  const late = 1 - Math.min(1, Math.hypot(stone.vx, stone.vy) / THROW.drawSpeed);
-  stone.vy -= stone.curlDir * curl * (0.35 + 0.65 * late) * dt;
+  const nx = stone.vx / speed;
+  const ny = stone.vy / speed;
+  const friction = FRICTION * (sweeping ? SWEEP_FRICTION : 1);
+  stone.vx -= nx * friction * dt;
+  stone.vy -= ny * friction * dt;
+  // Curl: lateral acceleration, scaled by how fast the stone is going.
+  const curl = CURL_ACCEL * (sweeping ? SWEEP_CURL : 1) * (speed / 145) * stone.handle;
+  stone.vx += -ny * curl * dt;
+  stone.vy += nx * curl * dt;
   stone.x += stone.vx * dt;
   stone.y += stone.vy * dt;
   if (sweeping) {
-    stone.swept += dt;
-    stone.trail.push({ x: stone.x, y: stone.y, age: 0 });
+    stone.swept = true;
+    stone.trail.push({ x: stone.x, y: stone.y });
     if (stone.trail.length > 90) stone.trail.shift();
   }
-  for (const point of stone.trail) point.age += dt;
-  stone.trail = stone.trail.filter((point) => point.age < 2.5);
+  // Side walls: a stone kisses the boards and loses its sideways speed.
+  if (stone.x < SHEET.x + stone.r) { stone.x = SHEET.x + stone.r; stone.vx = Math.abs(stone.vx) * 0.3; }
+  if (stone.x > SHEET.x + SHEET.w - stone.r) { stone.x = SHEET.x + SHEET.w - stone.r; stone.vx = -Math.abs(stone.vx) * 0.3; }
+  if (Math.hypot(stone.vx, stone.vy) <= STOP_SPEED) {
+    stone.vx = 0;
+    stone.vy = 0;
+    stone.moving = false;
+  }
+}
+
+// Equal-mass elastic collision between two stones: swap the velocity
+// components along the line of centres, then push the overlap apart.
+export function collide(a, b) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const dist = Math.hypot(dx, dy);
+  const min = a.r + b.r;
+  if (dist >= min || dist === 0) return false;
+  const nx = dx / dist;
+  const ny = dy / dist;
+  const overlap = (min - dist) / 2;
+  a.x -= nx * overlap;
+  a.y -= ny * overlap;
+  b.x += nx * overlap;
+  b.y += ny * overlap;
+  const rvx = b.vx - a.vx;
+  const rvy = b.vy - a.vy;
+  const along = rvx * nx + rvy * ny;
+  if (along >= 0) return true; // already separating
+  const impulse = -along; // equal mass: exchange the normal component
+  a.vx -= impulse * nx;
+  a.vy -= impulse * ny;
+  b.vx += impulse * nx;
+  b.vy += impulse * ny;
+  if (Math.hypot(a.vx, a.vy) > STOP_SPEED) a.moving = true;
+  if (Math.hypot(b.vx, b.vy) > STOP_SPEED) b.moving = true;
   return true;
 }
 
-/**
- * Resolve every pair of stones that overlap: push them apart and trade the
- * velocity along the line between them. Returns the ids of stones that were
- * hit hard enough to count as a take-out contact.
- */
-export function collide(stones) {
-  const hits = [];
-  const r = SHEET.stoneR * 2;
-  for (let i = 0; i < stones.length; i += 1) {
-    for (let j = i + 1; j < stones.length; j += 1) {
+export function stepWorld(stones, dt, sweepingStone) {
+  for (const s of stones) {
+    if (!s.out) stepStone(s, dt, sweepingStone === s);
+  }
+  for (let i = 0; i < stones.length; i++) {
+    for (let j = i + 1; j < stones.length; j++) {
       const a = stones[i];
       const b = stones[j];
-      const dx = b.x - a.x;
-      const dy = b.y - a.y;
-      const dist = Math.hypot(dx, dy);
-      if (dist >= r || dist === 0) continue;
-      const nx = dx / dist;
-      const ny = dy / dist;
-      const overlap = (r - dist) / 2;
-      a.x -= nx * overlap;
-      a.y -= ny * overlap;
-      b.x += nx * overlap;
-      b.y += ny * overlap;
-      const along = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
-      if (along >= 0) continue;
-      const impulse = (-(1 + THROW.bounce) * along) / 2;
-      a.vx -= impulse * nx;
-      a.vy -= impulse * ny;
-      b.vx += impulse * nx;
-      b.vy += impulse * ny;
-      if (Math.abs(along) > 3) {
-        hits.push(a.id, b.id);
-        a.moving = true;
-        b.moving = true;
-      }
+      if (!a.out && !b.out) collide(a, b);
     }
   }
-  return hits;
 }
 
-/** Distance from the button (the tee), in sheet units. */
+export function anyMoving(stones) {
+  return stones.some((s) => !s.out && s.moving);
+}
+
+// A stone that stops short of the far hog line never counted: remove it.
+// A stone that crosses the back line is out of play too.
+export function applyLineRules(stone) {
+  if (stone.out) return;
+  if (stone.thrown && stone.y > FAR_HOG_Y) {
+    stone.out = true;
+    stone.outReason = 'hog line';
+  } else if (stone.y < BACK_LINE_Y) {
+    stone.out = true;
+    stone.outReason = 'back line';
+  }
+}
+
 export function distanceToButton(stone) {
-  return Math.hypot(stone.x - SHEET.teeX, stone.y - SHEET.centreY);
+  return Math.hypot(stone.x - HOUSE.x, stone.y - HOUSE.y);
 }
 
-/** True when the stone is inside the house (within the 12 ft ring). */
 export function inHouse(stone) {
-  return distanceToButton(stone) <= SHEET.rings[0];
+  return !stone.out && distanceToButton(stone) <= HOUSE.r;
 }
 
-/**
- * Why a stone at rest leaves play: past the back line, off the side of the
- * sheet, or short of the hog line (the hog-line rule). Null means it stays.
- */
-export function outReason(stone) {
-  if (stone.x > SHEET.backX) return 'past the back line';
-  if (stone.y < SHEET.centreY - SHEET.sideY || stone.y > SHEET.centreY + SHEET.sideY) return 'off the side';
-  if (stone.x < SHEET.hogX) return 'short of the hog line';
-  return null;
+// Score one finished end: the team with the stone closest to the button
+// scores one for each of its stones closer than the opponent's closest.
+export function scoreEnd(stones) {
+  const live = stones.filter((s) => !s.out && inHouse(s));
+  live.sort((a, b) => distanceToButton(a) - distanceToButton(b));
+  if (live.length === 0) return { red: 0, blue: 0, winner: null };
+  const winner = live[0].team;
+  const loser = winner === 'red' ? 'blue' : 'red';
+  const loserBest = live.find((s) => s.team === loser);
+  const cutoff = loserBest ? distanceToButton(loserBest) : Infinity;
+  const points = live.filter((s) => s.team === winner && distanceToButton(s) < cutoff).length;
+  return { red: winner === 'red' ? points : 0, blue: winner === 'blue' ? points : 0, winner };
+}
+
+// How far a stone thrown at `speed` from the hack travels on bare ice.
+export function travelDistance(speed) {
+  return (speed * speed) / (2 * FRICTION);
+}
+
+// Speed needed to stop exactly `distance` away on bare ice.
+export function speedForDistance(distance) {
+  return Math.sqrt(2 * FRICTION * Math.max(0, distance));
 }

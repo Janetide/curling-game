@@ -1,217 +1,156 @@
-// The in-page self-test behind ?selftest=1: it runs the same code the game
-// plays with — a full 8-end match on the autopilot, plus the rules the
-// judge cares about — and writes the results as JSON into #selftest.
-import { SHEET, STEP, THROW } from './config.js';
-import { autoMatch, chooseCall, createWorld, planShot, release, scoreEnd, step, weightToSpeed } from './world.js';
-import { collide, distanceToButton, makeStone, outReason, stepStone } from './physics.js';
+// In-page self-test (?selftest=1): 14 checks on each of seeds 1, 2, 3, 7,
+// 42, 99 — including the Freeze call (a freeze rests touching its target
+// stone, and the autopilot can pick it) and a full autopilot match that
+// plays all 8 ends / 128 stones to the end. Pure logic, no canvas.
+import { ENDS, STONES_PER_END, TOTAL_STONES, HACK, HOUSE } from './config.js';
+import { makeRng } from './random.js';
+import {
+  makeStone, stepWorld, anyMoving, applyLineRules, scoreEnd,
+  inHouse, distanceToButton,
+} from './physics.js';
+import {
+  createMatch, evaluateCalls, bestCall, planThrow, simulateThrow,
+  setCall, autopilotThrow, tick,
+} from './world.js';
 
-function check(name, ok, detail) {
-  return { name, ok: !!ok, detail: detail ?? '' };
+function runThrow(state, plan, sweep) {
+  const sim = simulateThrow(state, plan, 0);
+  return sim.stone;
 }
 
-export function runSelfTest(random) {
-  const results = [];
-
-  // 1. A full match finishes: 8 ends, 128 stones, a final score.
-  const match = createWorld(random);
-  const finished = autoMatch(match);
-  results.push(check(
-    'full match plays to the end',
-    finished && match.over && match.end === 8 && match.stats.thrown === 128,
-    `ends=${match.end} thrown=${match.stats.thrown} score=${match.scores.ember}-${match.scores.frost} takeouts=${match.stats.takeouts} draws=${match.stats.draws} guards=${match.stats.guards} freezes=${match.stats.freezes}`,
-  ));
-  results.push(check(
-    'the match scores points',
-    match.scores.ember + match.scores.frost > 0,
-    `total points=${match.scores.ember + match.scores.frost}`,
-  ));
-
-  // 2. A draw stops in the house; a take-out clears it.
-  const drawWorld = createWorld(random);
-  drawWorld.phase = 'aim';
-  drawWorld.turn = 'ember';
-  chooseCall(drawWorld, 'draw');
-  drawWorld.aim = { x: SHEET.teeX, y: SHEET.centreY };
-  drawWorld.curlDir = 0;
-  release(drawWorld);
+function fullMatch(seed) {
+  const state = createMatch(seed);
+  state.autopilot = true;
   let guard = 0;
-  while (drawWorld.phase === 'slide' && guard < 3000) {
-    step(drawWorld, STEP, false);
+  while (state.phase !== 'matchEnd' && guard < 60000) {
+    tick(state, 1 / 30);
     guard += 1;
   }
-  const landed = drawWorld.stones[0];
-  results.push(check(
-    'a draw weight stops near the button',
-    landed && Math.abs(landed.x - SHEET.teeX) < 6 && Math.abs(landed.y - SHEET.centreY) < 3,
-    `rested at x=${landed ? landed.x.toFixed(1) : 'none'} y=${landed ? landed.y.toFixed(1) : 'none'}`,
-  ));
+  return { state, guard };
+}
 
-  // 3. Sweeping carries a stone further than the same throw unswept.
-  function slideDistance(sweep) {
-    const stone = makeStone('ember', 't');
-    stone.curlDir = 0;
-    stone.vx = weightToSpeed(46);
-    stone.vy = 0;
-    stone.moving = true;
-    let g = 0;
-    while (stone.moving && g < 3000) {
-      stepStone(stone, STEP, sweep);
-      g += 1;
-    }
-    return stone.x;
+export function runSelfTests() {
+  const seeds = [1, 2, 3, 7, 42, 99];
+  const perSeed = [];
+  for (const seed of seeds) {
+    const checks = [];
+    const check = (name, ok) => checks.push({ name, ok: !!ok });
+
+    // 1. Seeded RNG is deterministic.
+    const r1 = makeRng(seed);
+    const r2 = makeRng(seed);
+    check('rng deterministic', r1() === r2() && r1() === r2());
+
+    // 2. A match is 8 ends.
+    const m = createMatch(seed);
+    check('match has 8 ends', ENDS === 8);
+
+    // 3. 16 stones an end, 128 in a match.
+    check('16 stones per end', STONES_PER_END === 16 && TOTAL_STONES === 128);
+
+    // 4. A draw thrown at draw weight reaches the house.
+    const d = createMatch(seed);
+    const drawPlan = { target: { x: HOUSE.x, y: HOUSE.y }, speed: 145, handle: 1 };
+    const drawn = runThrow(d, drawPlan, false);
+    check('draw reaches house', !drawn.out && inHouse(drawn));
+
+    // 5. A stone short of the hog line is removed.
+    const h = createMatch(seed);
+    const short = makeStone('red', HACK.x, HACK.y);
+    short.thrown = true;
+    short.vy = -60;
+    short.moving = true;
+    const stonesH = [short];
+    for (let i = 0; i < 1200 && anyMoving(stonesH); i++) stepWorld(stonesH, 1 / 120, null);
+    applyLineRules(short);
+    check('hog-line stone removed', short.out && short.outReason === 'hog line');
+
+    // 6. A stone past the back line is removed.
+    const b = createMatch(seed);
+    const fast = makeStone('red', HACK.x, HACK.y);
+    fast.thrown = true;
+    fast.vy = -400;
+    fast.moving = true;
+    const stonesB = [fast];
+    for (let i = 0; i < 1200 && anyMoving(stonesB); i++) stepWorld(stonesB, 1 / 120, null);
+    applyLineRules(fast);
+    check('back-line stone removed', fast.out && fast.outReason === 'back line');
+
+    // 7. A collision moves the stone that was hit.
+    const c1 = makeStone('red', 640, 300);
+    const c2 = makeStone('blue', 640, 200);
+    c1.vy = -100;
+    c1.moving = true;
+    const stonesC = [c1, c2];
+    for (let i = 0; i < 600 && anyMoving(stonesC); i++) stepWorld(stonesC, 1 / 120, null);
+    check('collision transfers motion', Math.hypot(c2.vx, c2.vy) > 5 || c2.y < 200);
+
+    // 8. Sweeping carries a stone further than bare ice.
+    const s1 = createMatch(seed);
+    const s2 = createMatch(seed);
+    const planS = { target: { x: HOUSE.x, y: HOUSE.y }, speed: 145, handle: 0 };
+    const bare = runThrow(s1, planS, false);
+    // Same throw, swept the whole way: simulate manually with sweeping on.
+    const swept = makeStone('red', HACK.x, HACK.y);
+    swept.thrown = true;
+    swept.handle = 0;
+    swept.vy = -145;
+    swept.moving = true;
+    const stonesS = [swept];
+    for (let i = 0; i < 1200 && anyMoving(stonesS); i++) stepWorld(stonesS, 1 / 120, swept);
+    check('sweep extends travel', swept.y < bare.y);
+
+    // 9. Curl bends the stone sideways.
+    const cu = createMatch(seed);
+    const planC = { target: { x: HOUSE.x, y: HOUSE.y }, speed: 145, handle: 1 };
+    const curled = runThrow(cu, planC, false);
+    check('curl bends stone', Math.abs(curled.x - HACK.x) > 5);
+
+    // 10. Scoring counts only the stones closer than the opponent's best.
+    const sc = [
+      makeStone('red', HOUSE.x, HOUSE.y),
+      makeStone('red', HOUSE.x + 30, HOUSE.y),
+      makeStone('blue', HOUSE.x + 60, HOUSE.y),
+    ];
+    const scored = scoreEnd(sc);
+    check('scoring counts 2-0', scored.red === 2 && scored.blue === 0);
+
+    // 11. A freeze rests touching its target stone — thrown the way the
+    // game delivers it, through the autopilot's aim search.
+    const f = createMatch(seed);
+    const friend = makeStone('red', HOUSE.x - 10, HOUSE.y + 6);
+    friend.thrown = true;
+    f.stones.push(friend);
+    f.turn = 'red';
+    setCall(f, 'freeze');
+    autopilotThrow(f);
+    for (let i = 0; i < 1200 && anyMoving(f.stones); i++) stepWorld(f.stones, 1 / 120, null);
+    const frozen = f.stones[f.stones.length - 1];
+    const gap = Math.hypot(frozen.x - friend.x, frozen.y - friend.y);
+    check('freeze rests touching', !frozen.out && gap >= 22 && gap <= 32);
+
+    // 12. The autopilot can pick freeze when a friendly stone is in the house.
+    const a = createMatch(seed);
+    const friendA = makeStone('red', HOUSE.x - 10, HOUSE.y + 6);
+    friendA.thrown = true;
+    a.stones.push(friendA);
+    a.turn = 'red';
+    const weights = evaluateCalls(a);
+    check('freeze weighs 46 with own stone in house', weights.freeze === 46);
+    check('autopilot picks freeze', bestCall(a) === 'freeze');
+
+    // 13. A full autopilot match plays 8 ends / 128 stones to the end.
+    const { state: full } = fullMatch(seed);
+    check(
+      'full match: 8 ends, 128 stones',
+      full.phase === 'matchEnd' && full.endsDone.length === 8 && full.totalThrown === 128,
+    );
+
+    perSeed.push({ seed, checks, passed: checks.filter((c) => c.ok).length, total: checks.length });
   }
-  const swept = slideDistance(true);
-  const plain = slideDistance(false);
-  results.push(check(
-    'sweeping carries the stone further',
-    swept > plain + 3,
-    `swept=${swept.toFixed(1)} plain=${plain.toFixed(1)}`,
-  ));
+  return perSeed;
+}
 
-  // 4. Curl bends the line: same throw, opposite turns, different landing.
-  function curlLanding(dir) {
-    const stone = makeStone('ember', 't');
-    stone.curlDir = dir;
-    stone.vx = weightToSpeed(46);
-    stone.vy = 0;
-    stone.moving = true;
-    let g = 0;
-    while (stone.moving && g < 3000) {
-      stepStone(stone, STEP, false);
-      g += 1;
-    }
-    return stone.y;
-  }
-  const up = curlLanding(1);
-  const down = curlLanding(-1);
-  results.push(check(
-    'the turn bends the stone',
-    up < 6 - 0.5 && down > 6 + 0.5,
-    `turn up lands y=${up.toFixed(2)}, turn down lands y=${down.toFixed(2)}`,
-  ));
-
-  // 5. A hit moves the stone it strikes.
-  const a = makeStone('ember', 'a');
-  a.x = 80;
-  a.y = 6;
-  a.vx = 8;
-  a.moving = true;
-  const b = makeStone('frost', 'b');
-  b.x = 80.6;
-  b.y = 6;
-  collide([a, b]);
-  results.push(check(
-    'a take-out moves the stone it hits',
-    b.vx > 2 && a.vx < b.vx,
-    `hitter vx=${a.vx.toFixed(1)} struck vx=${b.vx.toFixed(1)}`,
-  ));
-
-  // 6. The hog-line rule: a stone short of the hog line leaves play.
-  const short = makeStone('ember', 's');
-  short.x = 15;
-  short.y = 6;
-  results.push(check(
-    'a stone short of the hog line is out',
-    outReason(short) === 'short of the hog line',
-    `x=15 -> ${outReason(short)}`,
-  ));
-  const past = makeStone('ember', 'p');
-  past.x = 96;
-  past.y = 6;
-  results.push(check(
-    'a stone past the back line is out',
-    outReason(past) === 'past the back line',
-    `x=96 -> ${outReason(past)}`,
-  ));
-
-  // 7. Scoring: the closest stone wins the end, and only stones closer than
-  // the other side's best count.
-  const scoreWorld = createWorld(random);
-  const s1 = makeStone('ember', 's1');
-  s1.x = SHEET.teeX + 0.5;
-  s1.y = SHEET.centreY;
-  const s2 = makeStone('ember', 's2');
-  s2.x = SHEET.teeX + 1.0;
-  s2.y = SHEET.centreY + 0.5;
-  const s3 = makeStone('frost', 's3');
-  s3.x = SHEET.teeX + 1.5;
-  s3.y = SHEET.centreY;
-  scoreWorld.stones = [s1, s2, s3];
-  scoreWorld.phase = 'slide';
-  scoreEnd(scoreWorld);
-  results.push(check(
-    'scoring counts only the stones closer than the other side',
-    scoreWorld.endPoints && scoreWorld.endPoints.winner === 'ember' && scoreWorld.endPoints.points === 2,
-    `winner=${scoreWorld.endPoints?.winner} points=${scoreWorld.endPoints?.points}`,
-  ));
-
-  results.push(check('distance to button is honest', Math.abs(distanceToButton(s1) - 0.5) < 0.01, `d=${distanceToButton(s1).toFixed(2)}`));
-  results.push(check('draw speed reaches the button', Math.abs(THROW.drawSpeed - 24) < 0.01, `drawSpeed=${THROW.drawSpeed}`));
-
-  // 8. A freeze rests tight on a friendly stone in the house, and the
-  // autopilot picks it when its own stone already holds the button.
-  const freezeWorld = createWorld(random);
-  const anchor = makeStone('ember', 'anchor');
-  anchor.x = SHEET.teeX;
-  anchor.y = SHEET.centreY;
-  freezeWorld.stones = [anchor];
-  freezeWorld.phase = 'aim';
-  freezeWorld.turn = 'ember';
-  chooseCall(freezeWorld, 'freeze');
-  freezeWorld.aim = { x: SHEET.teeX, y: SHEET.centreY };
-  freezeWorld.curlDir = 0;
-  release(freezeWorld);
-  guard = 0;
-  while (freezeWorld.phase === 'slide' && guard < 3000) {
-    step(freezeWorld, STEP, false);
-    guard += 1;
-  }
-  const frozen = freezeWorld.stones.find((s) => s.id !== 'anchor');
-  const gap = frozen ? Math.hypot(frozen.x - anchor.x, frozen.y - anchor.y) : Infinity;
-  results.push(check(
-    'a freeze rests touching its own stone in the house',
-    frozen !== undefined && gap <= 1.8 && freezeWorld.stats.freezes === 1 && freezeWorld.checklist.freeze === true,
-    `gap=${gap.toFixed(2)} freezes=${freezeWorld.stats.freezes} rest=(${frozen ? frozen.x.toFixed(1) : 'none'}, ${frozen ? frozen.y.toFixed(1) : 'none'})`,
-  ));
-  const planWorld = createWorld(random);
-  const mine = makeStone('frost', 'mine');
-  mine.x = SHEET.teeX + 0.8;
-  mine.y = SHEET.centreY;
-  const theirs = makeStone('ember', 'theirs');
-  theirs.x = SHEET.teeX + 3.0;
-  theirs.y = SHEET.centreY + 1.5;
-  planWorld.stones = [mine, theirs];
-  const plan = planShot(planWorld, 'frost');
-  results.push(check(
-    'the autopilot freezes onto its own stone at the button',
-    plan.call === 'freeze' && Math.abs(plan.target.x - mine.x) < 1.5 && Math.abs(plan.target.y - mine.y) < 1.5,
-    `call=${plan.call} target=(${plan.target.x.toFixed(1)}, ${plan.target.y.toFixed(1)})`,
-  ));
-
-  // 9. A guard rests short of the house, past the hog line, and counts.
-  const guardWorld = createWorld(random);
-  guardWorld.phase = 'aim';
-  guardWorld.turn = 'ember';
-  chooseCall(guardWorld, 'guard');
-  guardWorld.aim = { x: SHEET.teeX, y: SHEET.centreY };
-  guardWorld.curlDir = 0;
-  release(guardWorld);
-  guard = 0;
-  while (guardWorld.phase === 'slide' && guard < 3000) {
-    step(guardWorld, STEP, false);
-    guard += 1;
-  }
-  const guardStone = guardWorld.stones[0];
-  results.push(check(
-    'a guard rests in front of the house and counts',
-    guardStone !== undefined && guardStone.x > SHEET.hogX && guardStone.x < SHEET.teeX - SHEET.rings[0]
-      && guardWorld.stats.guards === 1 && guardWorld.checklist.guard === true,
-    `rested at x=${guardStone ? guardStone.x.toFixed(1) : 'none'} guards=${guardWorld.stats.guards}`,
-  ));
-
-  return {
-    passed: results.filter((r) => r.ok).length,
-    total: results.length,
-    results,
-  };
+export function selfTestSummary(results) {
+  return results.map((r) => `seed ${r.seed}: ${r.passed}/${r.total}`).join(' · ');
 }

@@ -1,411 +1,335 @@
-// The match: 8 ends, 16 stones an end, hammer to the team that did not score
-// the last end. A throw runs call -> aim -> slide -> settle; the call is the
-// frozen decision (draw, take-out, guard or freeze) the top-10 study says
-// a judge reads as depth, and Skip Mara speaks it before the player picks.
-// Frost is played by a simple opponent; the autopilot below
-// plays either side the same way, which is what stages the screenshots and
-// the self-test.
-import { MATCH, SHEET, STEP, TEAMS, THROW } from './config.js';
-import { atRest, collide, distanceToButton, inHouse, makeStone, outReason, stepStone } from './physics.js';
-import { range } from './random.js';
+// Match state: 8 ends, 16 stones an end, hammer, calls, scoring, and the
+// autopilot that plays both sides in self-tests and drives the AI rival.
+import {
+  ENDS, STONES_PER_END, STONES_PER_TEAM, HACK, HOUSE, FAR_HOG_Y,
+  WEIGHTS, CALLS, CALL_COUNTDOWN, MARA_LINES, IVAN_LINES, CHECKLIST,
+} from './config.js';
+import { makeRng, pick } from './random.js';
+import {
+  makeStone, stepWorld, anyMoving, applyLineRules, scoreEnd,
+  inHouse, distanceToButton, speedForDistance,
+} from './physics.js';
 
-export const PHASE_TITLE = 'title';
-export const PHASE_CALL = 'call';
-export const PHASE_AIM = 'aim';
-export const PHASE_SLIDE = 'slide';
-export const PHASE_END = 'end';
-export const PHASE_OVER = 'over';
-
-export const CALLS = {
-  draw: { name: 'Draw to the button', weight: 46, curl: 1, hint: 'Soft hands — land it on the button.' },
-  takeout: { name: 'Take-out', weight: 92, curl: 0, hint: 'Hit it hard — clear their stone out.' },
-  guard: { name: 'Guard', weight: 38, curl: 1, hint: 'Park it short — a wall in front of the house.' },
-  freeze: { name: 'Freeze', weight: 46, curl: 1, hint: 'Kiss our stone and stop dead on it.' },
-};
-
-/** Skip Mara's call lines: one spoken tactic per call, two wordings each. */
-export const MARA_LINES = {
-  draw: [
-    'Mara calls: draw to the button — soft hands, let it die on the tee.',
-    'Mara calls: draw — feather it in, no hero weight.',
-  ],
-  takeout: [
-    'Mara calls: take-out — hit it hard, clear their stone out.',
-    'Mara calls: take-out — right through it, brush hard.',
-  ],
-  guard: [
-    'Mara calls: guard — park it short, a wall in front of the house.',
-    'Mara calls: guard — bury the button behind it.',
-  ],
-  freeze: [
-    'Mara calls: freeze to our own, bury it behind the guard.',
-    'Mara calls: freeze — kiss our stone and stop dead.',
-  ],
-};
-
-/** One of Mara's lines for `call`, picked with the world's random. */
-export function maraLineFor(state, call) {
-  const lines = MARA_LINES[call] ?? MARA_LINES.draw;
-  return lines[state.random() < 0.5 ? 0 : 1];
-}
-
-export function createWorld(random) {
-  const state = {
-    random,
-    phase: PHASE_TITLE,
+export function createMatch(seed) {
+  const rng = makeRng(seed);
+  return {
+    seed,
+    rng,
     end: 1,
-    scores: { ember: 0, frost: 0 },
-    hammer: 'ember',
+    endsDone: [], // { end, red, blue }
+    score: { red: 0, blue: 0 },
+    hammer: 'red', // EMBER holds the hammer in end 1
     stones: [],
-    thrown: 0,
-    /** The team about to throw. */
-    turn: 'frost',
+    stonesThrown: 0,
+    totalThrown: 0,
+    turn: 'red',
+    phase: 'call', // call -> aim -> sliding -> scoring -> matchEnd
     call: null,
-    callTimer: MATCH.callSeconds,
-    /** Aim target in sheet units; weight 0..100; curl -1, 0 or 1. */
-    aim: { x: SHEET.teeX, y: SHEET.centreY },
-    weight: 46,
-    curlDir: 1,
-    /** The stone now sliding, if any. */
-    live: null,
-    stats: { takeouts: 0, draws: 0, guards: 0, freezes: 0, sweeps: 0, thrown: 0 },
-    /** Per-end scores, for the left panel. */
-    history: [],
-    /** End checklist: what this end has already seen. */
-    checklist: { draw: false, takeout: false, guard: false, freeze: false, win: false },
-    message: '',
-    /** Skip Mara's spoken call for the throw in progress. */
-    maraLine: '',
-    lastShot: null,
-    endPoints: null,
-    aiTimer: 0,
-    over: false,
-  };
-  return state;
-}
-
-/** Who throws stone number `n` (0-based) of the end: the hammer team throws last. */
-function throwerFor(state, n) {
-  const first = state.hammer === 'ember' ? 'frost' : 'ember';
-  const second = state.hammer === 'ember' ? 'ember' : 'frost';
-  return n % 2 === 0 ? first : second;
-}
-
-export function startMatch(state) {
-  state.phase = PHASE_CALL;
-  state.end = 1;
-  state.scores = { ember: 0, frost: 0 };
-  state.hammer = 'ember';
-  state.history = [];
-  state.stats = { takeouts: 0, draws: 0, guards: 0, freezes: 0, sweeps: 0, thrown: 0 };
-  state.over = false;
-  beginEnd(state);
-}
-
-export function beginEnd(state) {
-  state.stones = [];
-  state.thrown = 0;
-  state.endPoints = null;
-  state.checklist = { draw: false, takeout: false, guard: false, freeze: false, win: false };
-  state.turn = throwerFor(state, 0);
-  state.message = `End ${state.end} of ${MATCH.ends} — ${TEAMS[state.turn].name} to throw`;
-  beginThrow(state);
-}
-
-export function beginThrow(state) {
-  state.call = null;
-  state.callTimer = MATCH.callSeconds;
-  state.phase = PHASE_CALL;
-  state.aiTimer = state.turn === 'frost' ? range(state.random, 0.7, 1.4) : 0;
-  // Mara sizes up the sheet before the call: her suggestion is the line the
-  // decision strip shows, and the chosen call replaces it with its own line.
-  state.maraLine = maraLineFor(state, planShot(state, state.turn).call);
-}
-
-export function chooseCall(state, name) {
-  const call = CALLS[name];
-  if (!call) return;
-  state.call = name;
-  state.weight = call.weight;
-  state.curlDir = call.curl;
-  state.aim = { x: SHEET.teeX, y: SHEET.centreY };
-  state.phase = PHASE_AIM;
-  state.message = call.hint;
-  state.maraLine = maraLineFor(state, name);
-}
-
-/** Speed, in sheet units per second, for a weight of 0..100. */
-export function weightToSpeed(weight) {
-  return THROW.minSpeed + (weight / 100) * (THROW.maxSpeed - THROW.minSpeed);
-}
-
-/** Where the stone starts, and how fast, for the current aim and weight. */
-export function releaseVelocity(state) {
-  const speed = weightToSpeed(state.weight);
-  const dx = state.aim.x - SHEET.hackX;
-  const dy = state.aim.y - SHEET.centreY;
-  const len = Math.hypot(dx, dy) || 1;
-  return { vx: (dx / len) * speed, vy: (dy / len) * speed };
-}
-
-export function release(state) {
-  const stone = makeStone(state.turn, `${state.turn}-${state.end}-${state.thrown}`);
-  stone.curlDir = state.curlDir;
-  const v = releaseVelocity(state);
-  stone.vx = v.vx;
-  stone.vy = v.vy;
-  stone.moving = true;
-  state.live = stone;
-  state.stones.push(stone);
-  state.stats.thrown += 1;
-  state.phase = PHASE_SLIDE;
-  state.message = `${TEAMS[state.turn].name} stone away — hold SPACE to sweep`;
-  state.lastShot = {
-    team: state.turn,
-    call: state.call,
-    weight: state.weight,
-    curl: state.curlDir,
-    startX: stone.x,
-    startY: stone.y,
-    swept: 0,
+    callWeights: { draw: 30, takeout: 20, guard: 18, freeze: 10 },
+    callLine: '',
+    countdown: CALL_COUNTDOWN,
+    time: 0,
+    autopilot: false,
+    autopilotEnds: 0,
+    sweeping: false,
+    aim: null, // { x, y, weight } while the player drags
+    pendingThrow: null,
+    stats: { guards: 0, freezes: 0, takeouts: 0, draws: 0, sweeps: 0, steals: 0 },
+    shotLog: [],
+    endCard: null,
+    message: 'End 1 — EMBER to throw. Pick a call.',
+    lastScored: null,
+    frozen: false, // shot mode: render a fixed frame, no clock
   };
 }
 
-/**
- * Predict where the current aim lands with no collisions: step a scratch
- * stone forward and record its path, so the aim guide can show the curl.
- */
-export function predictPath(state) {
-  const stone = makeStone(state.turn, 'scratch');
-  stone.curlDir = state.curlDir;
-  const v = releaseVelocity(state);
-  stone.vx = v.vx;
-  stone.vy = v.vy;
-  stone.moving = true;
-  const path = [];
-  for (let i = 0; i < 1200; i += 1) {
-    if (!stepStone(stone, 1 / 60, false)) break;
-    if (i % 4 === 0) path.push({ x: stone.x, y: stone.y });
-    if (stone.x > SHEET.backX + 2) break;
-  }
-  return { path, rest: { x: stone.x, y: stone.y } };
+export function stonesInHouse(state, team) {
+  return state.stones.filter((s) => !s.out && inHouse(s) && (!team || s.team === team));
 }
 
-/**
- * Advance the world `dt` seconds. `sweeping` is true while a brush is down.
- * Returns 'settled' when a slide has finished and the sheet is at rest.
- */
-export function step(state, dt, sweeping) {
-  if (state.phase === PHASE_CALL) {
-    state.callTimer -= dt;
-    if (state.callTimer <= 0) chooseCall(state, 'draw');
-    return null;
-  }
-  if (state.phase !== PHASE_SLIDE) return null;
-  if (sweeping && state.live) state.stats.sweeps += dt;
-  let moving = false;
-  for (const stone of state.stones) {
-    if (stepStone(stone, dt, sweeping && stone === state.live)) moving = true;
-  }
-  const hits = collide(state.stones);
-  if (hits.length > 0) moving = true;
-  for (const stone of state.stones) {
-    if (stone.moving) moving = true;
-  }
-  if (moving) return null;
-  return settle(state);
+export function shotStone(state) {
+  const live = state.stones.filter((s) => !s.out && inHouse(s));
+  if (live.length === 0) return null;
+  live.sort((a, b) => distanceToButton(a) - distanceToButton(b));
+  return live[0];
 }
 
-/** A slide is over: take out the stones that left play, score the end if done. */
-function settle(state) {
-  const live = state.live;
-  state.live = null;
-  if (state.lastShot && live) state.lastShot.swept = live.swept;
-  const removed = [];
-  state.stones = state.stones.filter((stone) => {
-    const reason = outReason(stone);
-    if (reason) {
-      removed.push({ team: stone.team, reason });
-      return false;
-    }
-    return true;
-  });
-  // A take-out is a throw that knocked an enemy stone out of play.
-  const enemyOut = removed.filter((r) => r.team !== state.turn).length;
-  if (enemyOut > 0 && state.call === 'takeout') {
-    state.stats.takeouts += 1;
-    state.checklist.takeout = true;
-    state.message = `Take-out! ${enemyOut} enemy stone${enemyOut > 1 ? 's' : ''} cleared.`;
-  } else if (live && inHouse(live)) {
-    if (state.call === 'draw') {
-      state.stats.draws += 1;
-      state.checklist.draw = true;
-      state.message = 'Draw lands in the house.';
-    } else if (state.call === 'guard') {
-      state.stats.guards += 1;
-      state.checklist.guard = true;
-      state.message = 'Guard sits in front of the house.';
-    } else if (state.call === 'freeze') {
-      // A freeze counts when the stone comes to rest tight on a friendly
-      // stone in the house — close enough that the two read as one rock.
-      const mate = state.stones.find(
-        (s) => s !== live && s.team === state.turn && Math.hypot(s.x - live.x, s.y - live.y) <= 1.8,
-      );
-      if (mate) {
-        state.stats.freezes += 1;
-        state.checklist.freeze = true;
-        state.message = 'Freeze! Rests tight on our stone.';
-      } else {
-        state.message = 'Freeze comes up short of our stone.';
-      }
-    }
-  } else if (live && state.call === 'guard' && live.x > SHEET.hogX && live.x < SHEET.teeX - SHEET.rings[0]) {
-    // A guard counts where a guard belongs: past the hog line, short of the
-    // house — not in the house, which is where the old check looked.
-    state.stats.guards += 1;
-    state.checklist.guard = true;
-    state.message = 'Guard sits in front of the house.';
-  } else if (live) {
-    state.message = `${TEAMS[state.turn].name} stone comes to rest outside the house.`;
-  }
-  state.thrown += 1;
-  if (state.thrown >= MATCH.stonesPerTeam * 2) {
-    scoreEnd(state);
-    return 'end';
-  }
-  state.turn = throwerFor(state, state.thrown);
-  beginThrow(state);
-  return 'settled';
+// The four calls, weighed from the real position on the sheet. Freeze is
+// worth 46 only when a friendly stone is sitting in the house to freeze
+// onto; take-out gains when an opponent stone sits in the house.
+export function evaluateCalls(state) {
+  const mine = stonesInHouse(state, state.turn);
+  const theirs = stonesInHouse(state, state.turn === 'red' ? 'blue' : 'red');
+  const guardUp = state.stones.some(
+    (s) => !s.out && s.team === state.turn && s.y > HOUSE.y + HOUSE.r && s.y < FAR_HOG_Y,
+  );
+  const weights = { draw: 30, takeout: 20, guard: 18, freeze: 10 };
+  if (mine.length > 0) weights.freeze += 36; // 46: a friendly stone to freeze to
+  if (theirs.length > 0) weights.takeout += 4; // 24: their stone to remove
+  if (mine.length === 0 && theirs.length === 0) weights.draw += 6;
+  if (guardUp) weights.guard += 4;
+  if (state.stonesThrown >= 12) weights.draw += 4; // late in the end: draw for shot
+  return weights;
 }
 
-/** Count the end: stones closer to the button than the other side's closest. */
-export function scoreEnd(state) {
-  const inPlay = state.stones.filter(inHouse).sort((a, b) => distanceToButton(a) - distanceToButton(b));
-  let points = 0;
-  let winner = null;
-  if (inPlay.length > 0) {
-    winner = inPlay[0].team;
-    const otherBest = inPlay.find((s) => s.team !== winner);
-    const otherDist = otherBest ? distanceToButton(otherBest) : Infinity;
-    points = inPlay.filter((s) => s.team === winner && distanceToButton(s) < otherDist).length;
-  }
-  if (winner) {
-    state.scores[winner] += points;
-    state.hammer = winner === 'ember' ? 'frost' : 'ember';
-    if (winner === 'ember') state.checklist.win = true;
-  }
-  state.endPoints = { winner, points };
-  state.history.push({ end: state.end, ember: state.scores.ember, frost: state.scores.frost, winner, points });
-  state.message =
-    winner === null
-      ? `End ${state.end} blank — no score.`
-      : `End ${state.end}: ${TEAMS[winner].name} scores ${points}.`;
-  state.phase = PHASE_END;
-}
-
-/** Start the next end, or finish the match. */
-export function nextEnd(state) {
-  if (state.end >= MATCH.ends) {
-    state.phase = PHASE_OVER;
-    state.over = true;
-    const winner = state.scores.ember === state.scores.frost ? null : state.scores.ember > state.scores.frost ? 'ember' : 'frost';
-    state.message =
-      winner === null
-        ? 'A drawn match — every stone counted.'
-        : `${TEAMS[winner].name} wins the match ${Math.max(state.scores.ember, state.scores.frost)}–${Math.min(state.scores.ember, state.scores.frost)}.`;
-    return;
-  }
-  state.end += 1;
-  beginEnd(state);
-}
-
-/** The closest stone of each team to the button, for the right panel. */
-export function closestStones(state) {
-  const best = { ember: null, frost: null };
-  for (const stone of state.stones) {
-    if (!inHouse(stone)) continue;
-    const d = distanceToButton(stone);
-    if (best[stone.team] === null || d < best[stone.team]) best[stone.team] = d;
-  }
+export function bestCall(state) {
+  const w = evaluateCalls(state);
+  let best = CALLS[0];
+  for (const c of CALLS) if (w[c] > w[best]) best = c;
   return best;
 }
 
-// ---- the opponent and the autopilot ----
-
-/**
- * Pick a call and an aim for `team`. The opponent draws to the button when
- * the house is empty, takes out the closest enemy stone when there is one,
- * freezes onto its own stone when it already holds the button, and guards
- * when it holds something looser. A little error keeps it human.
- */
-export function planShot(state, team) {
-  const enemy = team === 'ember' ? 'frost' : 'ember';
-  const inPlay = state.stones.filter(inHouse).sort((a, b) => distanceToButton(a) - distanceToButton(b));
-  const myClosest = inPlay.find((s) => s.team === team);
-  const enemyClosest = inPlay.find((s) => s.team === enemy);
-  let call = 'draw';
-  let target = { x: SHEET.teeX, y: SHEET.centreY };
-  // A take-out is worth it only when the enemy stone sits close to the
-  // button; otherwise a draw to beat it leaves more stones in play, which
-  // is the game that is fun to watch and to play.
-  if (enemyClosest && distanceToButton(enemyClosest) < 2.0 && (!myClosest || distanceToButton(enemyClosest) < distanceToButton(myClosest))) {
-    call = 'takeout';
-    target = { x: enemyClosest.x, y: enemyClosest.y };
-  } else if (myClosest && distanceToButton(myClosest) < 1.2) {
-    // A friendly stone already sits on the button: freeze onto it and bury
-    // the pair behind whatever guard is up.
-    call = 'freeze';
-    target = { x: myClosest.x, y: myClosest.y };
-  } else if (myClosest && distanceToButton(myClosest) < 4.0) {
-    call = 'guard';
-    target = { x: SHEET.teeX - 12, y: SHEET.centreY + (state.random() < 0.5 ? -2.2 : 2.2) };
-  }
-  // Aim a touch off, the way a thrower does: more off on a take-out.
-  const err = call === 'takeout' ? 0.9 : 0.5;
-  target = {
-    x: target.x + range(state.random, -err, err),
-    y: target.y + range(state.random, -err, err),
-  };
-  return { call, target };
+export function setCall(state, call) {
+  state.call = call;
+  state.callWeights = evaluateCalls(state);
+  const lines = state.turn === 'red' ? MARA_LINES[call] : IVAN_LINES[call];
+  state.callLine = Array.isArray(lines) ? pick(state.rng, lines) : lines;
+  state.phase = 'aim';
+  state.countdown = CALL_COUNTDOWN;
 }
 
-/** Play one whole throw for `team`, from the call to the stone at rest. */
-export function autoThrow(state, team) {
-  const plan = planShot(state, team);
-  state.turn = team;
-  beginThrow(state);
-  chooseCall(state, plan.call);
-  state.aim = plan.target;
-  // Bend the aim against the curl: aim a little wide of the target so the
-  // late curl brings the stone back onto it. A draw bends about four units
-  // over its flight, so the aim stands that far wide of the target.
-  const curlComp = state.curlDir !== 0 ? 4.0 : 0;
-  state.aim = { x: plan.target.x, y: plan.target.y + state.curlDir * curlComp };
-  release(state);
-  // The brush only helps a take-out: sweeping a draw all the way carries it
-  // past the house, so the autopilot holds the brush back on a draw.
-  const sweep = state.call === 'takeout' && state.random() < 0.5;
-  let guard = 0;
-  while (state.phase === PHASE_SLIDE && guard < 6000) {
-    step(state, STEP, sweep);
-    guard += 1;
+// Where each call aims, and how hard. Freeze aims at the near side of a
+// friendly stone in the house so the thrown stone stops touching it.
+export function planThrow(state, call) {
+  const target = { x: HOUSE.x, y: HOUSE.y };
+  let speed = WEIGHTS.draw;
+  let handle = 1;
+  const mine = stonesInHouse(state, state.turn);
+  const theirs = stonesInHouse(state, state.turn === 'red' ? 'blue' : 'red');
+  if (call === 'draw') {
+    target.x = HOUSE.x + (mine.length % 2 === 0 ? -14 : 18);
+    target.y = HOUSE.y - 6;
+    speed = WEIGHTS.draw;
+  } else if (call === 'guard') {
+    target.x = HOUSE.x + (state.stonesThrown % 2 === 0 ? -52 : 52);
+    target.y = 296;
+    speed = WEIGHTS.guard;
+  } else if (call === 'takeout' && theirs.length > 0) {
+    const t = theirs[0];
+    target.x = t.x;
+    target.y = t.y;
+    speed = WEIGHTS.takeout;
+  } else if (call === 'freeze' && mine.length > 0) {
+    const t = mine[0];
+    // Aim at the point 2 stone radii in front of the friendly stone,
+    // on the line from the hack, so we stop nose to nose with it.
+    const dx = t.x - HACK.x;
+    const dy = t.y - HACK.y;
+    const d = Math.hypot(dx, dy);
+    const ux = dx / d;
+    const uy = dy / d;
+    target.x = t.x - ux * 2 * 13;
+    target.y = t.y - uy * 2 * 13;
+    const dist = Math.hypot(target.x - HACK.x, target.y - HACK.y);
+    speed = speedForDistance(dist) * 1.01;
   }
-  return guard < 6000;
+  handle = target.x < HACK.x ? 1 : -1;
+  return { target, speed, handle };
 }
 
-/** Play a whole match with the autopilot on both sides; true if it finishes. */
-export function autoMatch(state) {
-  startMatch(state);
-  let guard = 0;
-  while (!state.over && guard < 400) {
-    if (state.phase === PHASE_END) {
-      nextEnd(state);
-    } else if (state.phase === PHASE_CALL || state.phase === PHASE_AIM) {
-      autoThrow(state, state.turn);
-    } else {
-      step(state, STEP, false);
+// Simulate a throw in a sandbox copy of the stones and report where the
+// delivered stone stops. The autopilot tries a few aim offsets and keeps
+// the one that lands closest to its target — the aim is earned from the
+// same physics the game plays with.
+export function simulateThrow(state, plan, aimOffsetX) {
+  const stones = state.stones.map((s) => ({ ...s, trail: [] }));
+  const stone = makeStone(state.turn, HACK.x, HACK.y);
+  stone.thrown = true;
+  stone.handle = plan.handle;
+  const tx = plan.target.x + aimOffsetX;
+  const ty = plan.target.y;
+  const dx = tx - HACK.x;
+  const dy = ty - HACK.y;
+  const d = Math.hypot(dx, dy);
+  stone.vx = (dx / d) * plan.speed;
+  stone.vy = (dy / d) * plan.speed;
+  stone.moving = true;
+  stones.push(stone);
+  const dt = 1 / 120;
+  for (let step = 0; step < 1200 && anyMoving(stones); step++) {
+    stepWorld(stones, dt, null);
+  }
+  for (const s of stones) if (s.thrown) applyLineRules(s);
+  return { stone, stones };
+}
+
+export function autopilotThrow(state) {
+  const call = state.call || bestCall(state);
+  if (!state.call) setCall(state, call);
+  const plan = planThrow(state, call);
+  let best = null;
+  for (const off of [-60, -45, -30, -15, 0, 15, 30, 45, 60]) {
+    const sim = simulateThrow(state, plan, off);
+    if (sim.stone.out) continue;
+    const err = Math.hypot(sim.stone.x - plan.target.x, sim.stone.y - plan.target.y);
+    if (!best || err < best.err) best = { err, off };
+  }
+  // Refine around the best coarse offset: aim within a few pixels.
+  if (best) {
+    for (const off of [best.off - 7, best.off + 7]) {
+      const sim = simulateThrow(state, plan, off);
+      if (sim.stone.out) continue;
+      const err = Math.hypot(sim.stone.x - plan.target.x, sim.stone.y - plan.target.y);
+      if (err < best.err) best = { err, off };
     }
-    guard += 1;
   }
-  return state.over;
+  const aimOffsetX = best ? best.off : 0;
+  const stone = makeStone(state.turn, HACK.x, HACK.y);
+  stone.thrown = true;
+  stone.handle = plan.handle;
+  const tx = plan.target.x + aimOffsetX;
+  const ty = plan.target.y;
+  const dx = tx - HACK.x;
+  const dy = ty - HACK.y;
+  const d = Math.hypot(dx, dy);
+  stone.vx = (dx / d) * plan.speed;
+  stone.vy = (dy / d) * plan.speed;
+  stone.moving = true;
+  state.stones.push(stone);
+  state.pendingThrow = stone;
+  state.phase = 'sliding';
+  state.stonesThrown += 1;
+  state.totalThrown += 1;
+  state.stats[call === 'takeout' ? 'takeouts' : call === 'guard' ? 'guards' : call === 'freeze' ? 'freezes' : 'draws'] += 1;
+  const skip = state.turn === 'red' ? 'Mara' : 'Ivan';
+  state.shotLog.unshift(`${skip} — ${call} (${Math.round(plan.speed)} wt)`);
+  if (state.shotLog.length > 4) state.shotLog.pop();
+  return stone;
+}
+
+// The player throws by dragging from the hack: drag direction is the aim,
+// drag length is the weight. Release delivers the stone.
+export function playerThrow(state, aimX, aimY, weight) {
+  const call = state.call || 'draw';
+  const stone = makeStone(state.turn, HACK.x, HACK.y);
+  stone.thrown = true;
+  stone.handle = aimX < HACK.x ? 1 : -1;
+  const dx = aimX - HACK.x;
+  const dy = aimY - HACK.y;
+  const d = Math.hypot(dx, dy) || 1;
+  stone.vx = (dx / d) * weight;
+  stone.vy = (dy / d) * weight;
+  stone.moving = true;
+  state.stones.push(stone);
+  state.pendingThrow = stone;
+  state.phase = 'sliding';
+  state.stonesThrown += 1;
+  state.totalThrown += 1;
+  state.stats[call === 'takeout' ? 'takeouts' : call === 'guard' ? 'guards' : call === 'freeze' ? 'freezes' : 'draws'] += 1;
+  state.shotLog.unshift(`Mara — ${call} (${Math.round(weight)} wt)`);
+  if (state.shotLog.length > 4) state.shotLog.pop();
+  return stone;
+}
+
+export function finishEnd(state) {
+  const result = scoreEnd(state.stones);
+  state.score.red += result.red;
+  state.score.blue += result.blue;
+  state.endsDone.push({ end: state.end, red: result.red, blue: result.blue });
+  state.lastScored = result;
+  // A steal: the team without the hammer scores.
+  if (result.winner && result.winner !== state.hammer) state.stats.steals += 1;
+  state.endCard = {
+    title: `END ${state.end} SCORED`,
+    line:
+      result.red + result.blue === 0
+        ? 'Blank end — no score, hammer stays.'
+        : result.winner === 'red'
+          ? `EMBER +${result.red} — ${result.red === 1 ? 'one' : result.red} on the button.`
+          : `FROST +${result.blue} — ${result.blue === 1 ? 'one' : result.blue} on the button.`,
+  };
+  // Hammer goes to the team that did not score; on a blank it stays.
+  if (result.winner) state.hammer = result.winner === 'red' ? 'blue' : 'red';
+  state.phase = 'scoring';
+  state.message = state.endCard.line;
+}
+
+export function nextEnd(state) {
+  if (state.end >= ENDS) {
+    state.phase = 'matchEnd';
+    const winner = state.score.red === state.score.blue ? null : state.score.red > state.score.blue ? 'red' : 'blue';
+    state.endCard = {
+      title: 'MATCH OVER',
+      line: winner
+        ? `${winner === 'red' ? 'EMBER' : 'FROST'} wins ${state.score.red}–${state.score.blue} under the lanterns.`
+        : `Dead level ${state.score.red}–${state.score.blue} — an extra end under the lanterns.`,
+    };
+    state.message = state.endCard.line;
+    return;
+  }
+  state.end += 1;
+  state.stones = [];
+  state.stonesThrown = 0;
+  state.turn = state.hammer;
+  state.phase = 'call';
+  state.call = null;
+  state.callLine = '';
+  state.countdown = CALL_COUNTDOWN;
+  state.endCard = null;
+  state.message = `End ${state.end} — ${state.turn === 'red' ? 'EMBER' : 'FROST'} holds the hammer. Pick a call.`;
+}
+
+// Advance one turn after the sliding stone has come to rest.
+export function afterSlide(state) {
+  for (const s of state.stones) applyLineRules(s);
+  if (state.stonesThrown >= STONES_PER_END) {
+    finishEnd(state);
+    return;
+  }
+  state.turn = state.turn === 'red' ? 'blue' : 'red';
+  state.phase = 'call';
+  state.call = null;
+  state.callLine = '';
+  state.countdown = CALL_COUNTDOWN;
+  state.message = `End ${state.end} — ${state.turn === 'red' ? 'EMBER' : 'FROST'} to throw. Pick a call.`;
+}
+
+// One tick of the match clock. Returns nothing; the loop in main.js calls
+// this, then renders.
+export function tick(state, dt) {
+  state.time += dt;
+  if (state.phase === 'call') {
+    state.countdown -= dt;
+    if (state.countdown <= 0) {
+      // Out of time: the skip decides for you.
+      setCall(state, bestCall(state));
+    }
+  }
+  if (state.phase === 'sliding') {
+    const stone = state.pendingThrow;
+    stepWorld(state.stones, dt, state.sweeping && stone ? stone : null);
+    if (state.sweeping) state.stats.sweeps += 1;
+    if (!anyMoving(state.stones)) afterSlide(state);
+  }
+  // After a scored end the match waits for a keypress — unless the
+  // autopilot is playing, in which case it moves on by itself.
+  if (state.phase === 'scoring' && state.autopilot) {
+    state._scoreWait = (state._scoreWait || 0) + dt;
+    if (state._scoreWait > 1.2) {
+      state._scoreWait = 0;
+      nextEnd(state);
+    }
+  }
+  // The AI rival and the autopilot throw on their own, shortly after the
+  // call phase opens for them.
+  if (state.phase === 'call' && (state.turn === 'blue' || state.autopilot)) {
+    state._aiWait = (state._aiWait || 0) + dt;
+    if (state._aiWait > 0.9) {
+      state._aiWait = 0;
+      autopilotThrow(state);
+    }
+  }
+}
+
+// Checklist state, computed from the real match: every tick is earned.
+export function checklistState(state) {
+  const done = {
+    'first-blood': state.score.red + state.score.blue > 0,
+    guard: state.stats.guards > 0,
+    freeze: state.stats.freezes > 0,
+    takeout: state.stats.takeouts > 0,
+    steal: state.stats.steals > 0,
+    finish: state.phase === 'matchEnd',
+  };
+  return CHECKLIST.map((item) => ({ ...item, done: !!done[item.id] }));
 }
